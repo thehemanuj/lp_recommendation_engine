@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Training Recommendation Playground</title>
+  <link rel="stylesheet" href="/static/playground.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div>
+        <p class="eyebrow">Apriori playground</p>
+        <h1>Training recommendations</h1>
+      </div>
+      <p class="hint" id="modelHint">Loading model…</p>
+    </header>
+
+    <section id="page1" class="page">
+      <p class="lede">
+        Pick a showcase user. Buckets are hardcoded for demos:
+        not started, some completed, and many completed.
+      </p>
+      <div class="page1-actions">
+        <button type="button" class="action primary" id="createUserBtn">Create New User</button>
+      </div>
+      <div class="panel hidden" id="newUserPanel">
+        <div class="panel-head">
+          <h3>Create session user</h3>
+          <span class="chip" id="nextSessionUserId">user...</span>
+        </div>
+        <form id="newUserForm" class="session-form">
+          <label class="field">
+            <span>User ID</span>
+            <input id="sessionUserId" name="user_id" type="text" readonly />
+          </label>
+          <label class="field">
+            <span>Designation</span>
+            <select id="designationSelect" name="designation" required>
+              <option value="">Select designation</option>
+            </select>
+          </label>
+          <div class="form-actions">
+            <button type="submit" class="action primary">Start Session User</button>
+            <button type="button" class="ghost" id="cancelCreateUserBtn">Cancel</button>
+          </div>
+        </form>
+      </div>
+      <div id="roleGroups" class="role-groups"></div>
+    </section>
+
+    <section id="page2" class="page hidden">
+      <button type="button" class="back" id="backBtn">← All users</button>
+      <div class="user-head">
+        <div>
+          <h2 id="userTitle">User</h2>
+          <p class="meta" id="userMeta"></p>
+        </div>
+        <button type="button" class="ghost" id="resetBtn">Reset completions</button>
+      </div>
+
+      <div class="panel accent">
+        <div class="panel-head">
+          <h3>Recommended next</h3>
+          <span class="chip" id="simChip">Live simulation</span>
+        </div>
+        <div id="recommendations" class="rec-list"></div>
+      </div>
+
+      <div class="grid-3">
+        <div class="panel">
+          <h3>Assigned trainings</h3>
+          <div id="assigned" class="train-list"></div>
+        </div>
+        <div class="panel">
+          <h3>Top for this role</h3>
+          <div id="topRole" class="train-list"></div>
+        </div>
+        <div class="panel">
+          <h3>Top overall</h3>
+          <div id="topOverall" class="train-list"></div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script src="/static/playground.js"></script>
+</body>
+</html>
