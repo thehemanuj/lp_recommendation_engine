@@ -1,310 +1,30 @@
 """
-Training recommendations via Apriori association rules.
+Recommendation helpers for the pretrained showcase model.
 
-Each user's basket = [designation] + completed training IDs.
-Designation comes from user_custom_fields + ucfref_* (via user_custom_data_map).
-Training names are often "deactivated", so baskets use training_id only.
-New users with no completions still get suggestions from {designation} → training_id.
+This module intentionally stays offline: it only loads precomputed
+association rules from JSON and ranks recommendations from those rules.
 """
 
 from __future__ import annotations
 
 import json
-import re
-from collections import Counter, defaultdict
+from collections import Counter
 from pathlib import Path
 from typing import Any
-
-import mysql.connector
-import pandas as pd
-from dotenv import load_dotenv
-from mlxtend.frequent_patterns import apriori, association_rules
-from mlxtend.preprocessing import TransactionEncoder
-import os
-
-load_dotenv("/Users/sbmac/Desktop/Ayush/atum-erbium/src/.env")
-
-# user_training_records.status: 0=not started, 1=in progress, 2=completed
-STATUS_COMPLETED = 2
-
-# Set this to user_custom_data_map.field_name for the designation custom field.
-# Example for evolve-demo: "fn68abf9d5bcf71"
-# That maps to user_custom_fields.field{N} and table ucfref_{field_name}.
-DESIGNATION_CUSTOM_FIELD_NAME = "Employee Role"
-
-FETCH_CUSTOM_FIELD_MAP_SQL = """
-SELECT
-    field_number,
-    field_name,
-    field_label,
-    field_reference_table,
-    reference_field
-FROM user_custom_data_map
-WHERE field_active = 1
-  AND field_label = %s
-LIMIT 1
-"""
-
-FETCH_TRAINING_NAMES_SQL = """
-SELECT id, name
-FROM training
-WHERE id IN ({placeholders})
-"""
-
-_SAFE_IDENT = re.compile(r"^[A-Za-z0-9_]+$")
-
-
-class Data:
-    def __init__(self) -> None:
-        self.connection = mysql.connector.connect(
-            host=os.getenv("DB_HOST"),
-            port=int(os.getenv("DB_PORT", 3306)),
-            user=os.getenv("DB_USERNAME"),
-            password=os.getenv("DB_PASSWORD"),
-            database="tvs_db",
-        )
-
-    def fetch_data(self, query: str, params: tuple | None = None) -> list[tuple]:
-        cursor = self.connection.cursor()
-        try:
-            cursor.execute(query, params or ())
-            return cursor.fetchall()
-        finally:
-            cursor.close()
-
-    def close(self) -> None:
-        if self.connection.is_connected():
-            self.connection.close()
-
-
-def _safe_ident(value: str, label: str) -> str:
-    if not value or not _SAFE_IDENT.match(value):
-        raise ValueError(f"Unsafe or empty SQL identifier for {label}: {value!r}")
-    return value
-
-
-def resolve_designation_field_map(
-    data: Data,
-    field_name: str | None = None,
-) -> dict[str, Any]:
-    """
-    Resolve designation column + ref table from user_custom_data_map.
-
-    Uses DESIGNATION_CUSTOM_FIELD_NAME (user_custom_data_map.field_name).
-    """
-    name = (field_name if field_name is not None else DESIGNATION_CUSTOM_FIELD_NAME).strip()
-    if not name:
-        raise ValueError(
-            "Set DESIGNATION_CUSTOM_FIELD_NAME to user_custom_data_map.field_name "
-            '(e.g. "fn68abf9d5bcf71") before fetching training data.'
-        )
-
-    rows = data.fetch_data(FETCH_CUSTOM_FIELD_MAP_SQL, (name,))
-    if not rows:
-        raise ValueError(
-            f"No active user_custom_data_map row found for field_name={name!r}"
-        )
-
-    field_number, field_name_db, field_label, ref_table, ref_field = rows[0]
-    field_number = int(field_number)
-    if field_number < 1 or field_number > 60:
-        raise ValueError(f"Unexpected field_number={field_number}")
-
-    field_column = f"field{field_number}"
-    # Prefer explicit reference table; otherwise ucfref_{field_name}
-    if ref_table:
-        reference_table = str(ref_table).strip()
-    else:
-        reference_table = f"ucfref_{field_name_db}"
-
-    reference_field = (ref_field or "name").strip()
-
-    return {
-        "field_number": field_number,
-        "field_name": str(field_name_db),
-        "field_label": field_label,
-        "field_column": _safe_ident(field_column, "field_column"),
-        "reference_table": _safe_ident(reference_table, "reference_table"),
-        "reference_field": _safe_ident(reference_field, "reference_field"),
-    }
-
-
-def build_user_trainings_sql(field_map: dict[str, Any]) -> str:
-    """
-    Build the training-history query using the resolved custom-field map.
-
-    user_custom_fields.<field_column> holds the designation id.
-    <reference_table>.<reference_field> holds the designation name.
-    """
-    field_column = field_map["field_column"]
-    reference_table = field_map["reference_table"]
-    reference_field = field_map["reference_field"]
-
-    return f"""
-SELECT
-    ucf.user_id,
-    ref.`{reference_field}` AS designation,
-    utr.training_id
-FROM user_custom_fields ucf
-INNER JOIN `{reference_table}` ref
-    ON ref.id = CAST(ucf.`{field_column}` AS UNSIGNED)
-   AND ref.active = 1
-LEFT JOIN user_training_records utr
-    ON utr.user_id = ucf.user_id
-   AND utr.status = %s
-   AND utr.active = 1
-WHERE ucf.`{field_column}` IS NOT NULL
-  AND ucf.`{field_column}` != ''
-  AND ucf.`{field_column}` != 'NULL'
-"""
-
-
-def fetch_user_training_rows(
-    data: Data,
-    field_name: str | None = None,
-    status: int = STATUS_COMPLETED,
-) -> tuple[list[tuple], dict[str, Any]]:
-    """
-    Fetch (user_id, designation, training_id) rows for Apriori.
-
-    Returns (rows, field_map).
-    """
-    field_map = resolve_designation_field_map(data, field_name=field_name)
-    sql = build_user_trainings_sql(field_map)
-    rows = data.fetch_data(sql, (status,))
-    return rows, field_map
 
 def training_item(training_id: Any) -> str:
     """Stable Apriori item key for a training id."""
     return str(int(training_id))
 
 
-def build_transactions(rows: list[tuple]) -> tuple[list[list[str]], set[str]]:
-    """
-    Group DB rows into Apriori baskets.
-
-    Returns
-    -------
-    transactions : list of baskets, each [designation, training_id, ...]
-    designations : set of role labels (never recommend these as trainings)
-    """
-    by_user: dict[Any, dict] = defaultdict(
-        lambda: {"designation": None, "trainings": set()}
-    )
-    designations: set[str] = set()
-
-    for user_id, designation, training_id in rows:
-        if not designation:
-            continue
-        designation = str(designation).strip()
-        by_user[user_id]["designation"] = designation
-        designations.add(designation)
-        if training_id is not None:
-            by_user[user_id]["trainings"].add(training_item(training_id))
-
-    transactions = []
-    for payload in by_user.values():
-        designation = payload["designation"]
-        if not designation:
-            continue
-        basket = [designation] + sorted(payload["trainings"], key=lambda x: int(x))
-        transactions.append(basket)
-
-    return transactions, designations
-
-
-def train_rules(
-    transactions: list[list[str]],
-    min_support: float = 0.05,
-    min_confidence: float = 0.3,
-) -> pd.DataFrame:
-    if not transactions:
-        return pd.DataFrame()
-
-    encoder = TransactionEncoder()
-    encoded = encoder.fit(transactions).transform(transactions)
-    df = pd.DataFrame(encoded, columns=encoder.columns_)
-
-    n = len(transactions)
-    effective_support = min(min_support, max(2 / n, 0.01)) if n else min_support
-
-    frequent = apriori(df, min_support=effective_support, use_colnames=True)
-    if frequent.empty:
-        return pd.DataFrame()
-
-    rules = association_rules(frequent, metric="confidence", min_threshold=min_confidence)
-    if rules.empty:
-        return rules
-
-    return rules.sort_values(["confidence", "lift"], ascending=False).reset_index(drop=True)
-
-
-def _frozenset_to_list(value: Any) -> list[str]:
-    if isinstance(value, (set, frozenset)):
-        return sorted(str(item) for item in value)
-    return [str(value)]
-
-
-def rules_to_jsonable(rules: pd.DataFrame) -> list[dict]:
-    """Convert mlxtend association rules DataFrame into JSON-serializable dicts."""
-    if rules is None or rules.empty:
-        return []
-
-    export = rules.copy()
-    export["antecedents"] = export["antecedents"].map(_frozenset_to_list)
-    export["consequents"] = export["consequents"].map(_frozenset_to_list)
-    export = export.rename(
-        columns={
-            "antecedent support": "antecedent_support",
-            "consequent support": "consequent_support",
-        }
-    )
-    keep = [
-        "antecedents",
-        "consequents",
-        "antecedent_support",
-        "consequent_support",
-        "support",
-        "confidence",
-        "lift",
-        "leverage",
-        "conviction",
-    ]
-    export = export[[c for c in keep if c in export.columns]]
-    # JSON null for inf/nan (e.g. conviction when confidence == 1)
-    export = export.replace([float("inf"), float("-inf")], pd.NA)
-    return json.loads(export.to_json(orient="records", date_format="iso"))
-
-
-def write_rules_json(
-    rules: pd.DataFrame,
-    output_path: str | Path = "association_rules.json",
-) -> Path:
-    """Write all association rules to a JSON file. Returns the path written."""
-    path = Path(output_path)
-    payload = {
-        "rule_count": 0 if rules is None else int(len(rules)),
-        "rules": rules_to_jsonable(rules),
-    }
-    with path.open("w", encoding="utf-8") as handle:
-        json.dump(payload, handle, indent=2)
-    return path.resolve()
-
-
-def _iter_rule_rows(rules: pd.DataFrame | list[dict]):
-    """Yield rule dicts from a DataFrame or a preloaded list."""
-    if isinstance(rules, list):
-        for row in rules:
-            yield row
-        return
-    if rules is None or (hasattr(rules, "empty") and rules.empty):
-        return
-    for _, row in rules.iterrows():
+def _iter_rule_rows(rules: list[dict] | None):
+    """Yield preloaded rule dicts."""
+    for row in rules or []:
         yield row
 
 
 def recommend(
-    rules: pd.DataFrame | list[dict],
+    rules: list[dict],
     designation: str | None = None,
     completed_training_ids: list[str] | list[int] | None = None,
     designations: set[str] | None = None,
@@ -534,7 +254,7 @@ def load_rules_json(
 
 
 def suggest_trainings(
-    rules: pd.DataFrame | list[dict],
+    rules: list[dict],
     transactions: list[list[str]] | None,
     designation: str | None = None,
     completed_training_ids: list[str] | list[int] | None = None,
@@ -563,7 +283,7 @@ def suggest_trainings(
 
 def recommend_from_items(
     items: list[Any],
-    rules: pd.DataFrame | list[dict],
+    rules: list[dict],
     designations: set[str] | None = None,
     transactions: list[list[str]] | None = None,
     top_n: int | None = None,
@@ -591,99 +311,3 @@ def recommend_from_items(
         "completed_training_ids": training_ids,
         "recommendations": recommendations,
     }
-
-
-def attach_training_names(data: Data, suggestions: list[dict]) -> list[dict]:
-    """Optional display labels; Apriori itself uses IDs only."""
-    ids = [s["training_id"] for s in suggestions]
-    if not ids:
-        return suggestions
-
-    placeholders = ", ".join(["%s"] * len(ids))
-    rows = data.fetch_data(
-        FETCH_TRAINING_NAMES_SQL.format(placeholders=placeholders),
-        tuple(ids),
-    )
-    name_by_id = {int(tid): name for tid, name in rows}
-    for item in suggestions:
-        item["training_name"] = name_by_id.get(item["training_id"])
-    return suggestions
-
-
-def main() -> None:
-    data = Data()
-    try:
-        if not data.connection.is_connected():
-            print("Database connection failed")
-            return
-
-        print("Database connected successfully")
-        rows, field_map = fetch_user_training_rows(data)
-        print(
-            f"Designation field: {field_map['field_name']} "
-            f"({field_map['field_label']}) -> "
-            f"user_custom_fields.{field_map['field_column']} / "
-            f"{field_map['reference_table']}.{field_map['reference_field']}"
-        )
-        print(f"Fetched {len(rows)} user-training rows (status={STATUS_COMPLETED})")
-
-        transactions, designations = build_transactions(rows)
-        print(
-            f"Built {len(transactions)} transactions across "
-            f"{len(designations)} designations"
-        )
-
-        if not transactions:
-            print("No training data available")
-            return
-
-        rules = train_rules(transactions, min_support=0.05, min_confidence=0.2)
-        print(f"Mined {len(rules)} association rules")
-
-        rules_path = write_rules_json(
-            rules,
-            Path(__file__).resolve().parent / "association_rules.json",
-        )
-        print(f"Wrote association rules JSON to {rules_path}")
-
-        sample_designation = next(iter(designations))
-        print(f"\n--- Cold start for '{sample_designation}' (no trainings) ---")
-        cold = suggest_trainings(
-            rules,
-            transactions,
-            designation=sample_designation,
-            completed_training_ids=[],
-            designations=designations,
-            top_n=5,
-        )
-        cold = attach_training_names(data, cold)
-        for item in cold:
-            print(item)
-
-        sample_trainings: list[str] = []
-        for basket in transactions:
-            if sample_designation in basket and len(basket) > 2:
-                sample_trainings = [t for t in basket if t != sample_designation][:2]
-                break
-
-        print(
-            f"\n--- Recommendations for '{sample_designation}' "
-            f"with training_ids {sample_trainings} ---"
-        )
-        warm = suggest_trainings(
-            rules,
-            transactions,
-            designation=sample_designation,
-            completed_training_ids=sample_trainings,
-            designations=designations,
-            top_n=5,
-        )
-        warm = attach_training_names(data, warm)
-        for item in warm:
-            print(item)
-    finally:
-        data.close()
-
-
-if __name__ == "__main__":
-    main()
