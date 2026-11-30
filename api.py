@@ -394,6 +394,7 @@ def playground_recommend():
     )
 
 
+bootstrap_model()
+
 if __name__ == "__main__":
-    bootstrap_model()
     app.run(host="0.0.0.0", port=5001, debug=False)
