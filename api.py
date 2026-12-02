@@ -15,6 +15,7 @@ from pathlib import Path
 
 from flask import Flask, jsonify, request, send_from_directory
 
+from cf_ranker import load_cf_model, train_cf_model, write_cf_model
 from lp_recommendation import (
     Data,
     attach_reasons,
@@ -31,6 +32,7 @@ from lp_recommendation import (
 
 APP_DIR = Path(__file__).resolve().parent
 RULES_PATH = APP_DIR / "association_rules.json"
+CF_MODEL_PATH = APP_DIR / "similarity_model.json"
 DEMO_USERS_PATH = APP_DIR / "demo_users.json"
 STATIC_DIR = APP_DIR / "static"
 
@@ -47,6 +49,7 @@ MODEL_META: dict = {
     "popularity_overall": {},
     "popularity_by_role": {},
 }
+CF_MODEL: dict | None = None
 DEMO_DATA: dict = {"users": [], "top_overall": [], "top_by_role": {}}
 USERS_BY_ID: dict[int, dict] = {}
 
@@ -64,8 +67,8 @@ def load_demo_data() -> None:
 
 
 def bootstrap_model() -> None:
-    """Load association_rules.json if present; otherwise train from DB and save."""
-    global RULES, DESIGNATIONS, TRANSACTIONS, FIELD_MAP, MODEL_META
+    """Load association_rules.json + similarity_model.json; train missing from DB."""
+    global RULES, DESIGNATIONS, TRANSACTIONS, FIELD_MAP, MODEL_META, CF_MODEL
 
     load_demo_data()
 
@@ -103,11 +106,22 @@ def bootstrap_model() -> None:
             MODEL_META["popularity_by_role"] = by_role
             MODEL_META["transaction_count"] = len(TRANSACTIONS)
 
+        if CF_MODEL_PATH.exists():
+            print(f"Loading CF similarity model from {CF_MODEL_PATH}")
+            CF_MODEL = load_cf_model(CF_MODEL_PATH)
+        else:
+            print("No similarity_model.json — training item-item CF from DB")
+            CF_MODEL = train_cf_model(rows, min_shared=5, top_k=50)
+            write_cf_model(CF_MODEL, CF_MODEL_PATH)
+            print(f"Wrote CF model to {CF_MODEL_PATH}")
+
         print(
             f"Model ready: {len(RULES)} rules, "
             f"{len(DESIGNATIONS)} designations, "
             f"{len(TRANSACTIONS)} transactions, "
-            f"quality={MODEL_META.get('data_quality')}"
+            f"quality={MODEL_META.get('data_quality')}, "
+            f"cf_users={(CF_MODEL or {}).get('user_count')}, "
+            f"cf_trainings={(CF_MODEL or {}).get('training_count')}"
         )
     finally:
         data.close()
@@ -160,6 +174,7 @@ def build_recommendations(
             data_quality=MODEL_META.get("data_quality"),
             completed_training_ids=completed_training_ids,
             in_progress_training_ids=in_progress_training_ids,
+            cf_model=CF_MODEL,
         )
     else:
         items: list = []
@@ -174,6 +189,7 @@ def build_recommendations(
             popularity_overall=MODEL_META.get("popularity_overall") or {},
             popularity_by_role=MODEL_META.get("popularity_by_role") or {},
             data_quality=MODEL_META.get("data_quality"),
+            cf_model=CF_MODEL,
         )
 
     if result.get("error"):
@@ -240,6 +256,10 @@ def health():
             "data_quality": MODEL_META.get("data_quality"),
             "transaction_count": MODEL_META.get("transaction_count")
             or len(TRANSACTIONS),
+            "cf_model_loaded": CF_MODEL is not None,
+            "cf_user_count": (CF_MODEL or {}).get("user_count"),
+            "cf_training_count": (CF_MODEL or {}).get("training_count"),
+            "ranker": "item_item_cf" if CF_MODEL else "apriori_fallback",
         }
     )
 
@@ -565,7 +585,6 @@ def playground_recommend():
         }
     )
 
-
+bootstrap_model()
 if __name__ == "__main__":
-    bootstrap_model()
     app.run(host="0.0.0.0", port=5001, debug=False)

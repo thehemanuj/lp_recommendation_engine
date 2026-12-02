@@ -703,6 +703,9 @@ def attach_reasons(
     name_by_id: dict[int, str] | None = None,
 ) -> list[dict]:
     for rec in recommendations:
+        # Preserve CF / custom reasons already attached upstream.
+        if rec.get("reason"):
+            continue
         rec["reason"] = explain_recommendation(
             rec, designation=designation, name_by_id=name_by_id
         )
@@ -884,7 +887,7 @@ def recommend_assigned_pool(
     *,
     role: str | None,
     assigned_trainings: list[dict] | None,
-    rules: pd.DataFrame | list[dict],
+    rules: pd.DataFrame | list[dict] | None = None,
     designations: set[str] | None = None,
     transactions: list[list[str]] | None = None,
     popularity_overall: dict[int, int] | None = None,
@@ -893,14 +896,20 @@ def recommend_assigned_pool(
     completed_training_ids: list[int] | None = None,
     in_progress_training_ids: list[int] | None = None,
     top_n: int | None = None,
+    cf_model: dict | None = None,
 ) -> dict:
     """
     Hybrid recommender: suggest from the user's assigned open pool.
 
+    Prefer item-item CF ranking when cf_model is provided:
+    due-soon + top-k similarity + role completion (overdue excluded).
+
+    Otherwise fall back to Apriori rules + popularity ladder.
+
     Cases covered
     -------------
     no_assignments, all_assigned_completed, only_in_progress, new_user,
-    sparse_data, herd_path, novel_path, mid_journey
+    sparse_data, herd_path, novel_path, mid_journey, open_assigned
     """
     role = role.strip() if role else None
     assigned = normalize_assigned_trainings(
@@ -908,14 +917,26 @@ def recommend_assigned_pool(
         completed_training_ids=completed_training_ids,
         in_progress_training_ids=in_progress_training_ids,
     )
+
+    if cf_model:
+        from cf_ranker import rank_assigned_with_cf
+
+        return rank_assigned_with_cf(
+            model=cf_model,
+            role=role,
+            assigned_trainings=assigned,
+            top_n=top_n,
+        )
+
     completed_rows, in_progress_rows, not_started_rows = split_assigned_pool(assigned)
     completed_ids = [int(r["training_id"]) for r in completed_rows]
     in_progress_ids = [int(r["training_id"]) for r in in_progress_rows]
     not_started_ids = [int(r["training_id"]) for r in not_started_rows]
 
+    rules = rules or []
     quality = data_quality or assess_data_quality(
         len(transactions or []),
-        len(rules) if isinstance(rules, list) else (0 if rules is None else len(rules)),
+        len(rules) if isinstance(rules, list) else 0,
     )
     herd = bool(role and transactions and is_herd_path(transactions, role))
 
@@ -1140,6 +1161,7 @@ def recommend_from_items(
     popularity_overall: dict[int, int] | None = None,
     popularity_by_role: dict[str, dict[int, int]] | None = None,
     data_quality: str | None = None,
+    cf_model: dict | None = None,
 ) -> dict:
     """Parse input array and return ranked training recommendations."""
     if not items and not assigned_trainings:
@@ -1167,6 +1189,7 @@ def recommend_from_items(
             data_quality=data_quality,
             completed_training_ids=training_ids or None,
             top_n=top_n,
+            cf_model=cf_model,
         )
 
     recommendations = suggest_trainings(
@@ -1246,6 +1269,19 @@ def main() -> None:
         )
         print(f"Wrote model artifact (rules + popularity) to {rules_path}")
 
+        from cf_ranker import train_cf_model, write_cf_model, rank_assigned_with_cf
+
+        cf_model = train_cf_model(rows, min_shared=5, top_k=50)
+        cf_path = write_cf_model(
+            cf_model,
+            Path(__file__).resolve().parent / "similarity_model.json",
+        )
+        print(
+            f"Wrote CF similarity model to {cf_path} "
+            f"(users={cf_model['user_count']}, trainings={cf_model['training_count']}, "
+            f"roles={cf_model['role_count']})"
+        )
+
         rules_list, _, model_meta = load_rules_json(rules_path)
         print(
             f"Model meta: quality={model_meta['data_quality']}, "
@@ -1323,7 +1359,7 @@ def main() -> None:
         if len(demo_assigned) > len(sample_trainings) + 1:
             demo_assigned[-1]["status"] = STATUS_IN_PROGRESS
 
-        print(f"\n--- Assigned-pool hybrid for '{sample_designation}' ---")
+        print(f"\n--- Assigned-pool hybrid (Apriori fallback) for '{sample_designation}' ---")
         print(f"demo assigned pool size={len(demo_assigned)}")
         hybrid = recommend_assigned_pool(
             role=sample_designation,
@@ -1345,6 +1381,42 @@ def main() -> None:
         )
         for item in hybrid["recommendations"]:
             print(item)
+
+        # CF ranker demo with synthetic deadlines
+        from datetime import date, timedelta
+
+        cf_demo = []
+        for i, row in enumerate(demo_assigned):
+            item = dict(row)
+            if int(item.get("status", 0)) != STATUS_COMPLETED:
+                item["end_date"] = str(date.today() + timedelta(days=3 + i * 5))
+            cf_demo.append(item)
+        print(f"\n--- Assigned-pool CF ranker for '{sample_designation}' ---")
+        cf_result = rank_assigned_with_cf(
+            model=cf_model,
+            role=sample_designation,
+            assigned_trainings=cf_demo,
+            top_n=5,
+        )
+        print(
+            f"case={cf_result['case']} status={cf_result['status']} "
+            f"reasons_mode={cf_result['reasons_mode']}"
+        )
+        cf_result["recommendations"] = attach_training_names(
+            data, cf_result.get("recommendations") or []
+        )
+        for item in cf_result["recommendations"]:
+            print(
+                {
+                    "training_id": item.get("training_id"),
+                    "training_name": item.get("training_name"),
+                    "score": item.get("score"),
+                    "due_soon_score": item.get("due_soon_score"),
+                    "similarity_score": item.get("similarity_score"),
+                    "role_completion_score": item.get("role_completion_score"),
+                    "reason": item.get("reason"),
+                }
+            )
     finally:
         data.close()
 
