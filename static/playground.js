@@ -115,6 +115,47 @@
       .replaceAll('"', "&quot;");
   }
 
+  function formatPct(value) {
+    if (value == null || Number.isNaN(Number(value))) return "—";
+    return `${Math.round(Number(value) * 100)}%`;
+  }
+
+  function formatScore(value) {
+    if (value == null || Number.isNaN(Number(value))) return "—";
+    return Number(value).toFixed(2);
+  }
+
+  function isCfRecommendation(rec) {
+    return (
+      rec.similarity_score != null ||
+      rec.due_soon_score != null ||
+      rec.role_completion_score != null ||
+      rec.rule === "cf_due_sim_role" ||
+      rec.source === "cf_rank" ||
+      rec.source === "continue"
+    );
+  }
+
+  function recommendationMeta(rec) {
+    if (isCfRecommendation(rec)) {
+      const bits = [
+        `ID ${rec.training_id}`,
+        `due-soon ${formatScore(rec.due_soon_score)}`,
+        `similarity ${formatScore(rec.similarity_score)}`,
+        `role rate ${formatPct(rec.role_completion_score)}`,
+      ];
+      if (rec.end_date) bits.push(`due ${rec.end_date}`);
+      if (rec.source === "continue") bits.push("in progress");
+      if (rec.score != null) bits.push(`score ${formatScore(rec.score)}`);
+      return bits.join(" · ");
+    }
+
+    const conf =
+      rec.confidence == null ? "—" : `${Math.round(rec.confidence * 100)}%`;
+    const lift = rec.lift == null ? "—" : `${Number(rec.lift).toFixed(1)}x`;
+    return `ID ${rec.training_id} · confidence ${conf} · lift ${lift}`;
+  }
+
   function renderRecommendations(recs) {
     const root = document.getElementById("recommendations");
     if (!recs || !recs.length) {
@@ -124,15 +165,12 @@
 
     root.innerHTML = recs
       .map((rec) => {
-        const conf =
-          rec.confidence == null ? "—" : `${Math.round(rec.confidence * 100)}%`;
-        const lift = rec.lift == null ? "—" : `${Number(rec.lift).toFixed(1)}x`;
         return `
           <article class="rec-item">
             <div>
               <p class="rec-title">${escapeHtml(rec.training_name || `Training ${rec.training_id}`)}</p>
               <p class="reason">${escapeHtml(rec.reason || "")}</p>
-              <p class="scores">ID ${rec.training_id} · confidence ${conf} · lift ${lift}</p>
+              <p class="scores">${escapeHtml(recommendationMeta(rec))}</p>
             </div>
             <button type="button" class="action primary" data-complete="${rec.training_id}">
               Complete
@@ -227,6 +265,16 @@
       `${user.bucket_label || (currentUserMode === "session" ? "Session user" : "Showcase")} · ` +
       `${(data.completed_training_ids || []).length} completed in simulation · ` +
       `${(data.assigned_trainings || []).length} assigned`;
+
+    const simChip = document.getElementById("simChip");
+    if (simChip) {
+      const caseLabel = data.case || data.reasons_mode || "live";
+      const ranker =
+        data.model_type === "item_item_cf" || data.reasons_mode === "cf_hybrid"
+          ? "CF"
+          : "rules";
+      simChip.textContent = `${ranker} · ${caseLabel}`;
+    }
 
     renderRecommendations(data.recommendations || []);
     renderAssigned(data.assigned_trainings || []);
@@ -374,10 +422,17 @@
       designations = designationPayload.designations || [];
       renderDesignationOptions();
       refreshSessionUserId();
-      modelHint.textContent =
-        `${health.rule_count.toLocaleString()} rules · ` +
-        `${health.playground_users} showcase users · ` +
-        `${health.designation_label || "role"} field`;
+      if (health.cf_model_loaded || health.ranker === "item_item_cf") {
+        modelHint.textContent =
+          `CF ranker · ${Number(health.cf_training_count || 0).toLocaleString()} trainings · ` +
+          `${Number(health.cf_user_count || 0).toLocaleString()} users · ` +
+          `${health.playground_users} showcase users`;
+      } else {
+        modelHint.textContent =
+          `${Number(health.rule_count || 0).toLocaleString()} rules · ` +
+          `${health.playground_users} showcase users · ` +
+          `${health.designation_label || "role"} field`;
+      }
       const users = await api("/api/playground/users");
       renderUsers(users);
     } catch (err) {
