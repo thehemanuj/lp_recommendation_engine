@@ -5,6 +5,7 @@ Loads demo_users.json, association_rules.json, similarity_model.json.
 No live database fetches at runtime.
 
 GET  /                     -> playground UI
+GET  /how-it-works         -> explanation of CF ranking + maths
 GET  /api/playground/users -> hardcoded showcase users (page 1)
 GET  /api/playground/users/<id> -> user detail + tops (page 2 seed)
 POST /recommend            -> recommendations (supports simulated completed ids)
@@ -211,6 +212,11 @@ def build_recommendations(
 @app.get("/")
 def playground_index():
     return send_from_directory(STATIC_DIR, "playground.html")
+
+
+@app.get("/how-it-works")
+def how_it_works():
+    return send_from_directory(STATIC_DIR, "how-it-works.html")
 
 
 @app.get("/health")

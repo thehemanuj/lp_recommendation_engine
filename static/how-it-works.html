@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>How recommendations work</title>
+  <link rel="stylesheet" href="/lp-recommendation/static/playground.css" />
+</head>
+<body>
+  <div class="app explain">
+    <header class="topbar">
+      <div>
+        <p class="eyebrow">LP recommendation engine</p>
+        <h1>How recommendations are calculated</h1>
+      </div>
+      <a class="action primary" href="/lp-recommendation/">← Back to playground</a>
+    </header>
+
+    <p class="lede">
+      The playground ranks each user’s open assigned trainings with an
+      item–item collaborative filter, then blends three signals:
+      deadline urgency, similarity to what they’ve already done, and how
+      often people in the same role finish that training.
+    </p>
+
+    <section class="panel">
+      <h3>1. End-to-end flow</h3>
+      <ol class="steps">
+        <li><strong>Offline training</strong> — build a co-completion similarity model from historical completions and write <code>similarity_model.json</code>.</li>
+        <li><strong>Candidate pool</strong> — for a user, take assigned trainings that are in progress or not started. Completed and overdue items are out.</li>
+        <li><strong>Score each candidate</strong> — compute due-soon, similarity-to-history, and role completion.</li>
+        <li><strong>Rank</strong> — sort by deadline first, then similarity, then role rate (blended score is shown for transparency).</li>
+        <li><strong>Return top N</strong> — usually the top 5 open trainings.</li>
+      </ol>
+    </section>
+
+    <section class="panel">
+      <h3>2. Offline: item–item similarity</h3>
+      <p>
+        Each historical user who finished at least two trainings contributes
+        co-completion pairs. For trainings <em>A</em> and <em>B</em>:
+      </p>
+      <div class="formula">
+        sim(A, B) = shared(A, B) / √( |users(A)| · |users(B)| )
+      </div>
+      <ul class="plain">
+        <li><code>shared(A, B)</code> = users who completed both A and B</li>
+        <li><code>|users(A)|</code> = users who completed A</li>
+        <li>Pairs with fewer than <code>min_shared</code> (default 5) co-completers are dropped</li>
+        <li>Each training keeps its top‑K neighbors (default 50), preferably within the same role</li>
+      </ul>
+      <p class="meta">
+        This is binary cosine on completion sets — “finished” vs “not finished”,
+        not how early or late someone finished.
+      </p>
+    </section>
+
+    <section class="panel">
+      <h3>3. Online: what gets scored</h3>
+      <ul class="plain">
+        <li><strong>Included:</strong> assigned with status in-progress or not-started, and not past end date</li>
+        <li><strong>Excluded:</strong> completed (status 2) and overdue (end date &lt; today)</li>
+        <li><strong>History for similarity:</strong> completed trainings weight <code>1.0</code>; in-progress weight <code>0.5</code></li>
+      </ul>
+    </section>
+
+    <section class="panel">
+      <h3>4. The three score components</h3>
+
+      <h4 class="subhead">Due-soon</h4>
+      <p>Nearer upcoming deadlines score higher in (0, 1]. No deadline → 0.</p>
+      <div class="formula">
+        due_soon = 1 / (1 + days_until_end)
+      </div>
+      <p class="meta">Example: due in 0 days → 1.0; due in 9 days → 0.1; due in 99 days → 0.01.</p>
+
+      <h4 class="subhead">Similarity to history</h4>
+      <p>
+        For candidate <em>C</em>, look up pairwise sim(C, H) for each history
+        training H. Multiply by history weight, keep the top‑2, and average:
+      </p>
+      <div class="formula">
+        similarity = mean<sub>top‑2</sub>( sim(C, H<sub>i</sub>) · w<sub>i</sub> )
+      </div>
+      <p class="meta">If nothing in history has a stored neighbor link to C, similarity = 0.</p>
+
+      <h4 class="subhead">Role completion</h4>
+      <p>How often people with the same designation finish that training:</p>
+      <div class="formula">
+        role_rate = completed_in_role(C) / users_in_role
+      </div>
+      <p class="meta">Falls back to the global completion rate if the role has no row for C.</p>
+    </section>
+
+    <section class="panel">
+      <h3>5. Blended score &amp; sort order</h3>
+      <p>Default weights:</p>
+      <div class="formula">
+        score = 0.50·due_soon + 0.30·similarity + 0.20·role_rate
+      </div>
+      <p>
+        The UI shows this blended score, but the actual ranking is
+        <strong>tiered</strong>:
+      </p>
+      <ol class="steps">
+        <li>Anything with due_soon &gt; 0 before items with no deadline</li>
+        <li>Higher due_soon</li>
+        <li>Higher similarity</li>
+        <li>Higher role_rate</li>
+        <li>Higher blended score, then training id</li>
+      </ol>
+      <p class="meta">So a training due tomorrow beats a highly similar training with no deadline.</p>
+    </section>
+
+    <section class="panel accent">
+      <h3>6. Worked example</h3>
+      <p>
+        User <strong>U</strong> is a Software Engineer. Today is
+        <strong>2026-12-02</strong>.
+      </p>
+
+      <div class="example-grid">
+        <div>
+          <h4 class="subhead">History</h4>
+          <ul class="plain">
+            <li>Training <strong>101</strong> — completed (w = 1.0)</li>
+            <li>Training <strong>102</strong> — in progress (w = 0.5)</li>
+          </ul>
+        </div>
+        <div>
+          <h4 class="subhead">Open candidates</h4>
+          <ul class="plain">
+            <li><strong>A</strong> (201) — not started, ends 2026-12-05 → 3 days left</li>
+            <li><strong>B</strong> (202) — not started, no end date</li>
+            <li><strong>C</strong> (203) — not started, ends 2026-11-01 → overdue → <em>excluded</em></li>
+          </ul>
+        </div>
+      </div>
+
+      <h4 class="subhead">Assume model lookups</h4>
+      <table class="math-table">
+        <thead>
+          <tr>
+            <th>Pair</th>
+            <th>Similarity</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr><td>sim(201, 101)</td><td>0.40</td></tr>
+          <tr><td>sim(201, 102)</td><td>0.20</td></tr>
+          <tr><td>sim(202, 101)</td><td>0.60</td></tr>
+          <tr><td>sim(202, 102)</td><td>0.50</td></tr>
+        </tbody>
+      </table>
+      <p class="meta">Role rates: A = 0.35, B = 0.55.</p>
+
+      <h4 class="subhead">Candidate A (due in 3 days)</h4>
+      <div class="calc">
+        <div>due_soon = 1 / (1 + 3) = <strong>0.25</strong></div>
+        <div>weighted sims = [0.40·1.0, 0.20·0.5] = [0.40, 0.10]</div>
+        <div>similarity = mean(top‑2) = (0.40 + 0.10) / 2 = <strong>0.25</strong></div>
+        <div>role_rate = <strong>0.35</strong></div>
+        <div class="formula inline">
+          score<sub>A</sub> = 0.50·0.25 + 0.30·0.25 + 0.20·0.35
+          = 0.125 + 0.075 + 0.070 = <strong>0.270</strong>
+        </div>
+      </div>
+
+      <h4 class="subhead">Candidate B (no deadline)</h4>
+      <div class="calc">
+        <div>due_soon = <strong>0</strong></div>
+        <div>weighted sims = [0.60·1.0, 0.50·0.5] = [0.60, 0.25]</div>
+        <div>similarity = (0.60 + 0.25) / 2 = <strong>0.425</strong></div>
+        <div>role_rate = <strong>0.55</strong></div>
+        <div class="formula inline">
+          score<sub>B</sub> = 0.50·0 + 0.30·0.425 + 0.20·0.55
+          = 0 + 0.1275 + 0.110 = <strong>0.2375</strong>
+        </div>
+      </div>
+
+      <h4 class="subhead">Final order</h4>
+      <ol class="steps">
+        <li><strong>A</strong> first — has a due-soon signal (tier rule), even though B’s similarity is higher</li>
+        <li><strong>B</strong> second</li>
+        <li><strong>C</strong> never ranked — overdue</li>
+      </ol>
+      <p class="meta">
+        That matches production sort: deadline items before no-deadline items,
+        then the numeric components.
+      </p>
+    </section>
+
+    <section class="panel">
+      <h3>7. What you see in the playground</h3>
+      <ul class="plain">
+        <li><strong>Recommended next</strong> — ranked open trainings with due / similarity / role breakdown</li>
+        <li><strong>Assigned trainings</strong> — current statuses (you can simulate completions)</li>
+        <li><strong>Top for this role / overall</strong> — popularity panels from static demo data, not the CF ranker</li>
+      </ul>
+      <p class="meta">
+        All of this runs offline from <code>similarity_model.json</code>,
+        <code>association_rules.json</code> (fallback), and
+        <code>demo_users.json</code> — no live database at request time.
+      </p>
+    </section>
+
+    <div class="page1-actions">
+      <a class="action primary" href="/lp-recommendation/">Open playground</a>
+    </div>
+  </div>
+</body>
+</html>
