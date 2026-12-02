@@ -20,14 +20,30 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
-import mysql.connector
-import pandas as pd
-from dotenv import load_dotenv
-from mlxtend.frequent_patterns import apriori, association_rules
-from mlxtend.preprocessing import TransactionEncoder
+try:
+    import mysql.connector
+    import pandas as pd
+    from dotenv import load_dotenv
+    from mlxtend.frequent_patterns import apriori, association_rules
+    from mlxtend.preprocessing import TransactionEncoder
+
+    _TRAINING_DEPS_AVAILABLE = True
+except ImportError:
+    # Playground/offline deploy only needs JSON inference helpers.
+    mysql = None  # type: ignore
+    pd = None  # type: ignore
+    apriori = None  # type: ignore
+    association_rules = None  # type: ignore
+    TransactionEncoder = None  # type: ignore
+
+    def load_dotenv(*_args, **_kwargs) -> bool:
+        return False
+
+    _TRAINING_DEPS_AVAILABLE = False
 
 _APP_DIR = Path(__file__).resolve().parent
 load_dotenv(_APP_DIR / ".env")
+# Optional local training env; ignored on server if path missing.
 load_dotenv("/Users/sbmac/Desktop/Ayush/atum-erbium/src/.env")
 
 # user_training_records.status: 0=not started, 1=in progress, 2=completed
@@ -70,6 +86,11 @@ _SAFE_IDENT = re.compile(r"^[A-Za-z0-9_]+$")
 
 class Data:
     def __init__(self) -> None:
+        if not _TRAINING_DEPS_AVAILABLE or mysql is None:
+            raise ImportError(
+                "DB/training dependencies are not installed. "
+                "Playground runtime does not need Data(); use static JSON models."
+            )
         self.connection = mysql.connector.connect(
             host=os.getenv("DB_HOST"),
             port=int(os.getenv("DB_PORT", 3306)),
@@ -231,7 +252,11 @@ def train_rules(
     transactions: list[list[str]],
     min_support: float = 0.05,
     min_confidence: float = 0.3,
-) -> pd.DataFrame:
+) -> Any:
+    if not _TRAINING_DEPS_AVAILABLE or pd is None or TransactionEncoder is None:
+        raise ImportError(
+            "Training dependencies missing. Install pandas/mlxtend to train rules."
+        )
     if not transactions:
         return pd.DataFrame()
 

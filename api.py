@@ -318,8 +318,15 @@ def recommend_endpoint():
     """
     body = request.get_json(silent=True) or {}
 
+    # Offline playground: either rules or CF model is enough to serve.
     if len(RULES) == 0 and CF_MODEL is None:
-        return jsonify({"error": "Model not loaded"}), 503
+        return jsonify(
+            {
+                "error": "Model not loaded",
+                "hint": "Ensure association_rules.json and/or "
+                "similarity_model.json exist next to api.py",
+            }
+        ), 503
 
     assigned = body.get("assigned_trainings")
     in_progress = body.get("in_progress_training_ids")
