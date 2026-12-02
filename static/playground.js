@@ -1,4 +1,7 @@
 (() => {
+  // Public URL prefix behind Apache (demo.stratbeans.com/lp-recommendation/)
+  const BASE = "/lp-recommendation";
+
   const page1 = document.getElementById("page1");
   const page2 = document.getElementById("page2");
   const roleGroups = document.getElementById("roleGroups");
@@ -20,7 +23,7 @@
   const sessionUsers = [];
 
   async function api(path, options) {
-    const res = await fetch(path, {
+    const res = await fetch(BASE + path, {
       headers: { "Content-Type": "application/json" },
       ...options,
     });
