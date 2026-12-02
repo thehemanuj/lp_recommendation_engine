@@ -29,9 +29,9 @@ from typing import Any
 
 
 DEFAULT_WEIGHTS = {
-    "due_soon": 0.50,
-    "similarity": 0.30,
-    "role_completion": 0.20,
+    "due_soon": 0.20,
+    "similarity": 0.50,
+    "role_completion": 0.30,
 }
 
 # In-progress history counts less than completed when scoring similarity.
