@@ -1,5 +1,8 @@
 """
-Recommendation API + playground.
+Recommendation API + playground (offline / static data only).
+
+Loads demo_users.json, association_rules.json, similarity_model.json.
+No live database fetches at runtime.
 
 GET  /                     -> playground UI
 GET  /api/playground/users -> hardcoded showcase users (page 1)
@@ -15,20 +18,20 @@ from pathlib import Path
 
 from flask import Flask, jsonify, request, send_from_directory
 
-from cf_ranker import load_cf_model, train_cf_model, write_cf_model
+from cf_ranker import load_cf_model
 from lp_recommendation import (
-    Data,
     attach_reasons,
-    attach_training_names,
-    build_popularity_stats,
-    build_transactions,
-    fetch_user_training_rows,
     load_rules_json,
     recommend_assigned_pool,
     recommend_from_items,
-    train_rules,
-    write_rules_json,
 )
+
+# DB training helpers kept available for offline scripts, not used at API boot:
+# from cf_ranker import train_cf_model, write_cf_model
+# from lp_recommendation import (
+#     Data, attach_training_names, build_popularity_stats, build_transactions,
+#     fetch_user_training_rows, train_rules, write_rules_json,
+# )
 
 APP_DIR = Path(__file__).resolve().parent
 RULES_PATH = APP_DIR / "association_rules.json"
@@ -41,7 +44,6 @@ app = Flask(__name__, static_folder=str(STATIC_DIR), static_url_path="/static")
 RULES: list[dict] = []
 DESIGNATIONS: set[str] = set()
 TRANSACTIONS: list[list[str]] = []
-FIELD_MAP: dict = {}
 MODEL_META: dict = {
     "data_quality": "low",
     "transaction_count": 0,
@@ -52,79 +54,80 @@ MODEL_META: dict = {
 CF_MODEL: dict | None = None
 DEMO_DATA: dict = {"users": [], "top_overall": [], "top_by_role": {}}
 USERS_BY_ID: dict[int, dict] = {}
+TRAINING_NAME_BY_ID: dict[int, str] = {}
 
 
 def load_demo_data() -> None:
-    global DEMO_DATA, USERS_BY_ID
+    global DEMO_DATA, USERS_BY_ID, TRAINING_NAME_BY_ID
     if not DEMO_USERS_PATH.exists():
         DEMO_DATA = {"users": [], "top_overall": [], "top_by_role": {}}
         USERS_BY_ID = {}
+        TRAINING_NAME_BY_ID = {}
         print(f"Warning: {DEMO_USERS_PATH} not found")
         return
     DEMO_DATA = json.loads(DEMO_USERS_PATH.read_text(encoding="utf-8"))
     USERS_BY_ID = {int(u["user_id"]): u for u in DEMO_DATA.get("users", [])}
+    TRAINING_NAME_BY_ID = {}
+    for user in DEMO_DATA.get("users", []):
+        for item in user.get("assigned_trainings") or []:
+            training_id = item.get("training_id")
+            training_name = item.get("training_name")
+            if training_id is not None and training_name:
+                TRAINING_NAME_BY_ID[int(training_id)] = training_name
+    for item in DEMO_DATA.get("top_overall") or []:
+        training_id = item.get("training_id")
+        training_name = item.get("training_name")
+        if training_id is not None and training_name:
+            TRAINING_NAME_BY_ID[int(training_id)] = training_name
+    for items in (DEMO_DATA.get("top_by_role") or {}).values():
+        for item in items or []:
+            training_id = item.get("training_id")
+            training_name = item.get("training_name")
+            if training_id is not None and training_name:
+                TRAINING_NAME_BY_ID[int(training_id)] = training_name
     print(f"Loaded {len(USERS_BY_ID)} playground showcase users")
 
 
 def bootstrap_model() -> None:
-    """Load association_rules.json + similarity_model.json; train missing from DB."""
-    global RULES, DESIGNATIONS, TRANSACTIONS, FIELD_MAP, MODEL_META, CF_MODEL
+    """Load static JSON artifacts only — no database."""
+    global RULES, DESIGNATIONS, TRANSACTIONS, MODEL_META, CF_MODEL
 
     load_demo_data()
 
-    data = Data()
-    try:
-        rows, FIELD_MAP = fetch_user_training_rows(data)
-        TRANSACTIONS, db_designations = build_transactions(rows)
-        print(
-            f"Designation field: {FIELD_MAP['field_name']} "
-            f"({FIELD_MAP['field_label']}) -> "
-            f"user_custom_fields.{FIELD_MAP['field_column']} / "
-            f"{FIELD_MAP['reference_table']}.{FIELD_MAP['reference_field']}"
+    if not RULES_PATH.exists():
+        raise FileNotFoundError(
+            f"Pretrained rules file not found: {RULES_PATH}. "
+            "Train offline first, then copy association_rules.json here."
         )
 
-        if RULES_PATH.exists():
-            print(f"Loading model from {RULES_PATH}")
-            RULES, json_designations, MODEL_META = load_rules_json(RULES_PATH)
-            DESIGNATIONS = db_designations | json_designations
-        else:
-            print("No rules file found — training Apriori model from DB")
-            rules_df = train_rules(TRANSACTIONS, min_support=0.05, min_confidence=0.2)
-            write_rules_json(
-                rules_df,
-                RULES_PATH,
-                transactions=TRANSACTIONS,
-                designations=db_designations,
-            )
-            RULES, json_designations, MODEL_META = load_rules_json(RULES_PATH)
-            DESIGNATIONS = db_designations | json_designations
+    print(f"Loading pretrained rules from {RULES_PATH}")
+    RULES, DESIGNATIONS, MODEL_META = load_rules_json(RULES_PATH)
+    TRANSACTIONS = []
 
-        # Backfill popularity from live transactions if artifact is older
-        if not MODEL_META.get("popularity_overall") and TRANSACTIONS:
-            overall, by_role = build_popularity_stats(TRANSACTIONS, DESIGNATIONS)
-            MODEL_META["popularity_overall"] = overall
-            MODEL_META["popularity_by_role"] = by_role
-            MODEL_META["transaction_count"] = len(TRANSACTIONS)
+    # Include showcase roles even if absent from rules artifact
+    for user in DEMO_DATA.get("users", []):
+        role = user.get("role")
+        if role:
+            DESIGNATIONS.add(str(role))
 
-        if CF_MODEL_PATH.exists():
-            print(f"Loading CF similarity model from {CF_MODEL_PATH}")
-            CF_MODEL = load_cf_model(CF_MODEL_PATH)
-        else:
-            print("No similarity_model.json — training item-item CF from DB")
-            CF_MODEL = train_cf_model(rows, min_shared=5, top_k=50)
-            write_cf_model(CF_MODEL, CF_MODEL_PATH)
-            print(f"Wrote CF model to {CF_MODEL_PATH}")
-
+    if CF_MODEL_PATH.exists():
+        print(f"Loading CF similarity model from {CF_MODEL_PATH}")
+        CF_MODEL = load_cf_model(CF_MODEL_PATH)
+    else:
+        CF_MODEL = None
         print(
-            f"Model ready: {len(RULES)} rules, "
-            f"{len(DESIGNATIONS)} designations, "
-            f"{len(TRANSACTIONS)} transactions, "
-            f"quality={MODEL_META.get('data_quality')}, "
-            f"cf_users={(CF_MODEL or {}).get('user_count')}, "
-            f"cf_trainings={(CF_MODEL or {}).get('training_count')}"
+            f"Warning: {CF_MODEL_PATH} not found — "
+            "assigned-pool ranking will use Apriori/popularity fallback"
         )
-    finally:
-        data.close()
+
+    print(
+        f"Model ready (offline): {len(RULES)} rules, "
+        f"{len(DESIGNATIONS)} designations, "
+        f"quality={MODEL_META.get('data_quality')}, "
+        f"cf_loaded={CF_MODEL is not None}, "
+        f"cf_users={(CF_MODEL or {}).get('user_count')}, "
+        f"cf_trainings={(CF_MODEL or {}).get('training_count')}"
+    )
 
 
 def _name_map_for_recs(recs: list[dict], extra_ids: list[int] | None = None) -> dict[int, str]:
@@ -135,20 +138,7 @@ def _name_map_for_recs(recs: list[dict], extra_ids: list[int] | None = None) -> 
                 ids.add(int(a))
     for tid in extra_ids or []:
         ids.add(int(tid))
-    if not ids:
-        return {}
-    data = Data()
-    try:
-        placeholders = ", ".join(["%s"] * len(ids))
-        rows = data.fetch_data(
-            f"SELECT id, name FROM training WHERE id IN ({placeholders})",
-            tuple(ids),
-        )
-        return {int(tid): name for tid, name in rows}
-    except Exception:
-        return {}
-    finally:
-        data.close()
+    return {tid: TRAINING_NAME_BY_ID[tid] for tid in ids if tid in TRAINING_NAME_BY_ID}
 
 
 def build_recommendations(
@@ -158,9 +148,7 @@ def build_recommendations(
     in_progress_training_ids: list[int] | None = None,
 ) -> dict:
     """
-    Build recommendations.
-
-    Prefer assigned-pool hybrid when assigned_trainings is provided.
+    Build recommendations from static models + playground data.
     """
     if assigned_trainings is not None:
         result = recommend_assigned_pool(
@@ -203,26 +191,8 @@ def build_recommendations(
         extra_ids=completed_training_ids,
     )
     for rec in all_recs:
-        if rec["training_id"] in name_by_id:
+        if rec["training_id"] in name_by_id and not rec.get("training_name"):
             rec["training_name"] = name_by_id[rec["training_id"]]
-
-    data = Data()
-    try:
-        result["recommendations"] = attach_training_names(
-            data, result.get("recommendations") or []
-        )
-        result["continue"] = attach_training_names(
-            data, result.get("continue") or []
-        )
-        for rec in (result.get("recommendations") or []) + (
-            result.get("continue") or []
-        ):
-            if rec.get("training_name"):
-                name_by_id[rec["training_id"]] = rec["training_name"]
-    except Exception:
-        pass
-    finally:
-        data.close()
 
     designation = result.get("designation") or role
     result["recommendations"] = attach_reasons(
@@ -250,8 +220,8 @@ def health():
             "status": "ok",
             "rule_count": len(RULES),
             "designation_count": len(DESIGNATIONS),
-            "designation_field": FIELD_MAP.get("field_name"),
-            "designation_label": FIELD_MAP.get("field_label"),
+            "designation_field": None,
+            "designation_label": "Designation",
             "playground_users": len(USERS_BY_ID),
             "data_quality": MODEL_META.get("data_quality"),
             "transaction_count": MODEL_META.get("transaction_count")
@@ -260,6 +230,7 @@ def health():
             "cf_user_count": (CF_MODEL or {}).get("user_count"),
             "cf_training_count": (CF_MODEL or {}).get("training_count"),
             "ranker": "item_item_cf" if CF_MODEL else "apriori_fallback",
+            "data_source": "static_json",
         }
     )
 
@@ -347,7 +318,7 @@ def recommend_endpoint():
     """
     body = request.get_json(silent=True) or {}
 
-    if len(RULES) == 0 and not TRANSACTIONS:
+    if len(RULES) == 0 and CF_MODEL is None:
         return jsonify({"error": "Model not loaded"}), 503
 
     assigned = body.get("assigned_trainings")
