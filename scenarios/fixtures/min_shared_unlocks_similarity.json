@@ -1,0 +1,65 @@
+{
+  "id": "min_shared_unlocks_similarity",
+  "description": "Exactly 5 users co-complete a pair — the smallest population where global co-completion similarity turns on and lifts the next path far above an unseen path.",
+  "lxp_field": {
+    "label": "Employee Role",
+    "note": "Resolved via user_custom_data_map.is_lxp = 1"
+  },
+  "today": "2026-05-01",
+  "train": { "min_shared": 5, "top_k": 50 },
+  "corpus": {
+    "trainings": [
+      { "training_id": 301, "name": "Gate A", "object_types": [1] },
+      { "training_id": 302, "name": "Gate B", "object_types": [1] },
+      { "training_id": 303, "name": "Unseen", "object_types": [1] }
+    ],
+    "users": [
+      { "user_id": 1, "lxp_value": "Sales", "completed_training_ids": [301, 302] },
+      { "user_id": 2, "lxp_value": "Sales", "completed_training_ids": [301, 302] },
+      { "user_id": 3, "lxp_value": "Sales", "completed_training_ids": [301, 302] },
+      { "user_id": 4, "lxp_value": "Sales", "completed_training_ids": [301, 302] },
+      { "user_id": 5, "lxp_value": "Sales", "completed_training_ids": [301, 302] }
+    ]
+  },
+  "query": {
+    "user_id": 903,
+    "lxp_value": "Sales",
+    "assigned_trainings": [
+      {
+        "training_id": 301,
+        "training_name": "Gate A",
+        "status": 2,
+        "status_label": "completed"
+      },
+      {
+        "training_id": 302,
+        "training_name": "Gate B",
+        "status": 0,
+        "status_label": "not_started"
+      },
+      {
+        "training_id": 303,
+        "training_name": "Unseen",
+        "status": 0,
+        "status_label": "not_started"
+      }
+    ]
+  },
+  "expect": {
+    "case": "mid_journey",
+    "status": "ok",
+    "recommendation_order": [302, 303],
+    "checks": [
+      {
+        "training_id": 302,
+        "above": 303,
+        "min_score": 0.9,
+        "reason_contains": ["similar", "role completion"]
+      },
+      {
+        "training_id": 303,
+        "max_score": 0.5
+      }
+    ]
+  }
+}

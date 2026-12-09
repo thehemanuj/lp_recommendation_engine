@@ -1,0 +1,54 @@
+{
+  "id": "unknown_lxp_value",
+  "description": "Query LXP value is absent from the corpus — role neighbors miss; completion rate falls back to global.",
+  "lxp_field": {
+    "label": "Employee Role",
+    "note": "Resolved via user_custom_data_map.is_lxp = 1"
+  },
+  "today": "2026-05-01",
+  "train": { "min_shared": 5, "top_k": 50 },
+  "corpus": {
+    "trainings": [
+      { "training_id": 1001, "name": "Global Popular", "object_types": [1] },
+      { "training_id": 1002, "name": "Global Rare", "object_types": [1] }
+    ],
+    "users": [
+      { "user_id": 1, "lxp_value": "Sales", "completed_training_ids": [1001] },
+      { "user_id": 2, "lxp_value": "Sales", "completed_training_ids": [1001] },
+      { "user_id": 3, "lxp_value": "Sales", "completed_training_ids": [1001] },
+      { "user_id": 4, "lxp_value": "Sales", "completed_training_ids": [1001, 1002] },
+      { "user_id": 5, "lxp_value": "Sales", "completed_training_ids": [1001] }
+    ]
+  },
+  "query": {
+    "user_id": 913,
+    "lxp_value": "BrandNewRole",
+    "assigned_trainings": [
+      {
+        "training_id": 1001,
+        "training_name": "Global Popular",
+        "status": 0,
+        "status_label": "not_started"
+      },
+      {
+        "training_id": 1002,
+        "training_name": "Global Rare",
+        "status": 0,
+        "status_label": "not_started"
+      }
+    ]
+  },
+  "expect": {
+    "case": "new_user",
+    "status": "ok",
+    "recommendation_order": [1001, 1002],
+    "checks": [
+      {
+        "training_id": 1001,
+        "above": 1002,
+        "min_score": 0.15,
+        "reason_contains": ["role completion"]
+      }
+    ]
+  }
+}

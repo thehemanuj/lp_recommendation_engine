@@ -1,0 +1,63 @@
+{
+  "id": "object_type_wins",
+  "description": "No co-completion neighbors (2 users). Open course-like path outranks assessment-like path via object-type similarity to completed history.",
+  "lxp_field": {
+    "label": "Employee Role",
+    "note": "Resolved via user_custom_data_map.is_lxp = 1"
+  },
+  "today": "2026-05-01",
+  "train": { "min_shared": 5, "top_k": 50 },
+  "corpus": {
+    "trainings": [
+      { "training_id": 601, "name": "History Course", "object_types": [1] },
+      { "training_id": 602, "name": "Open Course", "object_types": [1] },
+      { "training_id": 603, "name": "Open Assessment", "object_types": [3] }
+    ],
+    "users": [
+      { "user_id": 1, "lxp_value": "Sales", "completed_training_ids": [601] },
+      { "user_id": 2, "lxp_value": "Sales", "completed_training_ids": [601] }
+    ]
+  },
+  "query": {
+    "user_id": 906,
+    "lxp_value": "Sales",
+    "assigned_trainings": [
+      {
+        "training_id": 601,
+        "training_name": "History Course",
+        "status": 2,
+        "status_label": "completed"
+      },
+      {
+        "training_id": 602,
+        "training_name": "Open Course",
+        "status": 0,
+        "status_label": "not_started"
+      },
+      {
+        "training_id": 603,
+        "training_name": "Open Assessment",
+        "status": 0,
+        "status_label": "not_started"
+      }
+    ]
+  },
+  "expect": {
+    "case": "mid_journey",
+    "status": "ok",
+    "recommendation_order": [602, 603],
+    "checks": [
+      {
+        "training_id": 602,
+        "above": 603,
+        "min_score": 0.3,
+        "reason_contains": ["similar"]
+      },
+      {
+        "training_id": 603,
+        "max_score": 0.1,
+        "reason_contains": ["limited behavioral signal"]
+      }
+    ]
+  }
+}

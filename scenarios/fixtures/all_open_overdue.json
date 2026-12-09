@@ -1,0 +1,52 @@
+{
+  "id": "all_open_overdue",
+  "description": "Every open assignment is overdue — case no_open_non_overdue, empty recommendations.",
+  "lxp_field": {
+    "label": "Employee Role",
+    "note": "Resolved via user_custom_data_map.is_lxp = 1"
+  },
+  "today": "2026-05-01",
+  "train": { "min_shared": 5, "top_k": 50 },
+  "corpus": {
+    "trainings": [
+      { "training_id": 811, "name": "Done", "object_types": [1] },
+      { "training_id": 812, "name": "Late A", "object_types": [1] },
+      { "training_id": 813, "name": "Late B", "object_types": [1] }
+    ],
+    "users": [
+      { "user_id": 1, "lxp_value": "Sales", "completed_training_ids": [811] }
+    ]
+  },
+  "query": {
+    "user_id": 911,
+    "lxp_value": "Sales",
+    "assigned_trainings": [
+      {
+        "training_id": 811,
+        "training_name": "Done",
+        "status": 2,
+        "status_label": "completed"
+      },
+      {
+        "training_id": 812,
+        "training_name": "Late A",
+        "status": 0,
+        "status_label": "not_started",
+        "end_date": "2026-03-01"
+      },
+      {
+        "training_id": 813,
+        "training_name": "Late B",
+        "status": 1,
+        "status_label": "in_progress",
+        "end_date": "2026-04-01"
+      }
+    ]
+  },
+  "expect": {
+    "case": "no_open_non_overdue",
+    "status": "no_open_non_overdue",
+    "recommendation_order": [],
+    "overdue_excluded": [812, 813]
+  }
+}

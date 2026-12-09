@@ -1,0 +1,64 @@
+{
+  "id": "sparse_users_more_lps",
+  "description": "Fewer users than learning paths; under min_shared so co-completion neighbors are empty. Ranking leans on role rate + object-type similarity.",
+  "lxp_field": {
+    "label": "Employee Role",
+    "note": "Resolved via user_custom_data_map.is_lxp = 1"
+  },
+  "today": "2026-05-01",
+  "train": { "min_shared": 5, "top_k": 50 },
+  "corpus": {
+    "trainings": [
+      { "training_id": 101, "name": "Onboarding Core", "object_types": [1] },
+      { "training_id": 102, "name": "Product Basics", "object_types": [1] },
+      { "training_id": 103, "name": "Sales Pitch", "object_types": [1] },
+      { "training_id": 104, "name": "Rare Path", "object_types": [1] },
+      { "training_id": 105, "name": "Never Taken", "object_types": [1] }
+    ],
+    "users": [
+      { "user_id": 1, "lxp_value": "Sales", "completed_training_ids": [101, 102] },
+      { "user_id": 2, "lxp_value": "Sales", "completed_training_ids": [101, 102, 103] }
+    ]
+  },
+  "query": {
+    "user_id": 900,
+    "lxp_value": "Sales",
+    "assigned_trainings": [
+      {
+        "training_id": 101,
+        "training_name": "Onboarding Core",
+        "status": 2,
+        "status_label": "completed"
+      },
+      {
+        "training_id": 102,
+        "training_name": "Product Basics",
+        "status": 0,
+        "status_label": "not_started"
+      },
+      {
+        "training_id": 105,
+        "training_name": "Never Taken",
+        "status": 0,
+        "status_label": "not_started"
+      }
+    ]
+  },
+  "expect": {
+    "case": "mid_journey",
+    "status": "ok",
+    "recommendation_order": [102, 105],
+    "checks": [
+      {
+        "training_id": 102,
+        "above": 105,
+        "min_score": 0.5,
+        "reason_contains": ["role completion"]
+      },
+      {
+        "training_id": 105,
+        "max_score": 0.5
+      }
+    ]
+  }
+}

@@ -1,0 +1,77 @@
+{
+  "id": "single_lxp_value",
+  "description": "Corpus has only one LXP field value (one role). Role rates and global rates agree; query in that value gets clean role_completion steps.",
+  "lxp_field": {
+    "label": "Employee Role",
+    "note": "Resolved via user_custom_data_map.is_lxp = 1"
+  },
+  "today": "2026-05-01",
+  "train": { "min_shared": 5, "top_k": 50 },
+  "corpus": {
+    "trainings": [
+      { "training_id": 201, "name": "Role Path A", "object_types": [1] },
+      { "training_id": 202, "name": "Role Path B", "object_types": [1] },
+      { "training_id": 203, "name": "Role Path C", "object_types": [1] },
+      { "training_id": 204, "name": "Role Path D", "object_types": [1] }
+    ],
+    "users": [
+      { "user_id": 1, "lxp_value": "Technician", "completed_training_ids": [201, 202] },
+      { "user_id": 2, "lxp_value": "Technician", "completed_training_ids": [201, 202] },
+      { "user_id": 3, "lxp_value": "Technician", "completed_training_ids": [201, 202] },
+      { "user_id": 4, "lxp_value": "Technician", "completed_training_ids": [201, 202, 203] },
+      { "user_id": 5, "lxp_value": "Technician", "completed_training_ids": [201, 202, 203] }
+    ]
+  },
+  "query": {
+    "user_id": 901,
+    "lxp_value": "Technician",
+    "assigned_trainings": [
+      {
+        "training_id": 201,
+        "training_name": "Role Path A",
+        "status": 2,
+        "status_label": "completed"
+      },
+      {
+        "training_id": 202,
+        "training_name": "Role Path B",
+        "status": 0,
+        "status_label": "not_started"
+      },
+      {
+        "training_id": 203,
+        "training_name": "Role Path C",
+        "status": 0,
+        "status_label": "not_started"
+      },
+      {
+        "training_id": 204,
+        "training_name": "Role Path D",
+        "status": 0,
+        "status_label": "not_started"
+      }
+    ]
+  },
+  "expect": {
+    "case": "mid_journey",
+    "status": "ok",
+    "recommendation_order": [202, 203, 204],
+    "checks": [
+      {
+        "training_id": 202,
+        "above": 203,
+        "min_score": 0.8,
+        "reason_contains": ["similar"]
+      },
+      {
+        "training_id": 203,
+        "above": 204,
+        "reason_contains": ["role completion"]
+      },
+      {
+        "training_id": 204,
+        "max_score": 0.5
+      }
+    ]
+  }
+}

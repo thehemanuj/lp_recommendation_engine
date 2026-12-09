@@ -1,0 +1,65 @@
+{
+  "id": "new_user_role_rate",
+  "description": "Cold-start query: LXP value set, nothing completed/in-progress. Order follows role completion rate then due date.",
+  "lxp_field": {
+    "label": "Employee Role",
+    "note": "Resolved via user_custom_data_map.is_lxp = 1"
+  },
+  "today": "2026-05-01",
+  "train": { "min_shared": 5, "top_k": 50 },
+  "corpus": {
+    "trainings": [
+      { "training_id": 401, "name": "Popular", "object_types": [1] },
+      { "training_id": 402, "name": "Medium", "object_types": [1] },
+      { "training_id": 403, "name": "Rare", "object_types": [1] }
+    ],
+    "users": [
+      { "user_id": 1, "lxp_value": "Sales", "completed_training_ids": [401, 402] },
+      { "user_id": 2, "lxp_value": "Sales", "completed_training_ids": [401, 402] },
+      { "user_id": 3, "lxp_value": "Sales", "completed_training_ids": [401, 402] },
+      { "user_id": 4, "lxp_value": "Sales", "completed_training_ids": [401] },
+      { "user_id": 5, "lxp_value": "Sales", "completed_training_ids": [401] }
+    ]
+  },
+  "query": {
+    "user_id": 904,
+    "lxp_value": "Sales",
+    "assigned_trainings": [
+      {
+        "training_id": 401,
+        "training_name": "Popular",
+        "status": 0,
+        "status_label": "not_started"
+      },
+      {
+        "training_id": 402,
+        "training_name": "Medium",
+        "status": 0,
+        "status_label": "not_started"
+      },
+      {
+        "training_id": 403,
+        "training_name": "Rare",
+        "status": 0,
+        "status_label": "not_started"
+      }
+    ]
+  },
+  "expect": {
+    "case": "new_user",
+    "status": "ok",
+    "recommendation_order": [401, 402, 403],
+    "checks": [
+      {
+        "training_id": 401,
+        "above": 402,
+        "min_score": 0.2,
+        "reason_contains": ["role completion"]
+      },
+      {
+        "training_id": 402,
+        "above": 403
+      }
+    ]
+  }
+}

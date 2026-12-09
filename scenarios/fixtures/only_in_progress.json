@@ -1,0 +1,55 @@
+{
+  "id": "only_in_progress",
+  "description": "Nothing completed; open pool is only in-progress paths. Case only_in_progress; continue items are scored with half history weight.",
+  "lxp_field": {
+    "label": "Employee Role",
+    "note": "Resolved via user_custom_data_map.is_lxp = 1"
+  },
+  "today": "2026-05-01",
+  "train": { "min_shared": 5, "top_k": 50 },
+  "corpus": {
+    "trainings": [
+      { "training_id": 901, "name": "IP A", "object_types": [1] },
+      { "training_id": 902, "name": "IP B", "object_types": [1] }
+    ],
+    "users": [
+      { "user_id": 1, "lxp_value": "Sales", "completed_training_ids": [901, 902] },
+      { "user_id": 2, "lxp_value": "Sales", "completed_training_ids": [901, 902] },
+      { "user_id": 3, "lxp_value": "Sales", "completed_training_ids": [901, 902] },
+      { "user_id": 4, "lxp_value": "Sales", "completed_training_ids": [901, 902] },
+      { "user_id": 5, "lxp_value": "Sales", "completed_training_ids": [901, 902] }
+    ]
+  },
+  "query": {
+    "user_id": 912,
+    "lxp_value": "Sales",
+    "assigned_trainings": [
+      {
+        "training_id": 901,
+        "training_name": "IP A",
+        "status": 1,
+        "status_label": "in_progress",
+        "end_date": "2026-05-10"
+      },
+      {
+        "training_id": 902,
+        "training_name": "IP B",
+        "status": 1,
+        "status_label": "in_progress",
+        "end_date": "2026-05-20"
+      }
+    ]
+  },
+  "expect": {
+    "case": "only_in_progress",
+    "status": "ok",
+    "recommendation_order": [901, 902],
+    "checks": [
+      {
+        "training_id": 901,
+        "above": 902,
+        "reason_contains": ["role completion"]
+      }
+    ]
+  }
+}

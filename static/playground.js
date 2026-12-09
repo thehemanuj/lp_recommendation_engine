@@ -140,8 +140,10 @@
     if (isCfRecommendation(rec)) {
       const bits = [
         `ID ${rec.training_id}`,
+        `completion sim ${formatScore(rec.completion_similarity_score)}`,
+        `object sim ${formatScore(rec.object_type_similarity_score)}`,
+        `total sim ${formatScore(rec.similarity_score)}`,
         `due-soon ${formatScore(rec.due_soon_score)}`,
-        `similarity ${formatScore(rec.similarity_score)}`,
         `role rate ${formatPct(rec.role_completion_score)}`,
       ];
       if (rec.end_date) bits.push(`due ${rec.end_date}`);

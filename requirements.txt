@@ -1,5 +1,4 @@
-mysql-connector-python
-python-dotenv
-pandas
-mlxtend
-flask
+flask>=3.0,<4
+pandas>=2.0,<3
+mlxtend>=0.23,<1
+numpy>=1.24,<3

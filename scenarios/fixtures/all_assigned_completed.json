@@ -1,0 +1,46 @@
+{
+  "id": "all_assigned_completed",
+  "description": "Every assigned learning path is completed — empty recommendation list.",
+  "lxp_field": {
+    "label": "Employee Role",
+    "note": "Resolved via user_custom_data_map.is_lxp = 1"
+  },
+  "today": "2026-05-01",
+  "train": { "min_shared": 5, "top_k": 50 },
+  "corpus": {
+    "trainings": [
+      { "training_id": 101, "name": "Done A", "object_types": [1] },
+      { "training_id": 102, "name": "Done B", "object_types": [1] }
+    ],
+    "users": [
+      { "user_id": 1, "lxp_value": "Sales", "completed_training_ids": [101, 102] },
+      { "user_id": 2, "lxp_value": "Sales", "completed_training_ids": [101, 102] },
+      { "user_id": 3, "lxp_value": "Sales", "completed_training_ids": [101, 102] },
+      { "user_id": 4, "lxp_value": "Sales", "completed_training_ids": [101, 102] },
+      { "user_id": 5, "lxp_value": "Sales", "completed_training_ids": [101, 102] }
+    ]
+  },
+  "query": {
+    "user_id": 909,
+    "lxp_value": "Sales",
+    "assigned_trainings": [
+      {
+        "training_id": 101,
+        "training_name": "Done A",
+        "status": 2,
+        "status_label": "completed"
+      },
+      {
+        "training_id": 102,
+        "training_name": "Done B",
+        "status": 2,
+        "status_label": "completed"
+      }
+    ]
+  },
+  "expect": {
+    "case": "all_assigned_completed",
+    "status": "all_assigned_completed",
+    "recommendation_order": []
+  }
+}

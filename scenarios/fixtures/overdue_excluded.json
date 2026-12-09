@@ -1,0 +1,63 @@
+{
+  "id": "overdue_excluded",
+  "description": "Overdue open assignments are dropped from scoring; only non-overdue open paths remain.",
+  "lxp_field": {
+    "label": "Employee Role",
+    "note": "Resolved via user_custom_data_map.is_lxp = 1"
+  },
+  "today": "2026-05-01",
+  "train": { "min_shared": 5, "top_k": 50 },
+  "corpus": {
+    "trainings": [
+      { "training_id": 801, "name": "History", "object_types": [1] },
+      { "training_id": 802, "name": "Overdue", "object_types": [1] },
+      { "training_id": 803, "name": "Still Open", "object_types": [1] }
+    ],
+    "users": [
+      { "user_id": 1, "lxp_value": "Sales", "completed_training_ids": [801, 803] },
+      { "user_id": 2, "lxp_value": "Sales", "completed_training_ids": [801, 803] },
+      { "user_id": 3, "lxp_value": "Sales", "completed_training_ids": [801, 803] },
+      { "user_id": 4, "lxp_value": "Sales", "completed_training_ids": [801, 803] },
+      { "user_id": 5, "lxp_value": "Sales", "completed_training_ids": [801, 803] }
+    ]
+  },
+  "query": {
+    "user_id": 910,
+    "lxp_value": "Sales",
+    "assigned_trainings": [
+      {
+        "training_id": 801,
+        "training_name": "History",
+        "status": 2,
+        "status_label": "completed"
+      },
+      {
+        "training_id": 802,
+        "training_name": "Overdue",
+        "status": 0,
+        "status_label": "not_started",
+        "end_date": "2026-04-01"
+      },
+      {
+        "training_id": 803,
+        "training_name": "Still Open",
+        "status": 0,
+        "status_label": "not_started",
+        "end_date": "2026-05-15"
+      }
+    ]
+  },
+  "expect": {
+    "case": "mid_journey",
+    "status": "ok",
+    "recommendation_order": [803],
+    "overdue_excluded": [802],
+    "checks": [
+      {
+        "training_id": 803,
+        "min_score": 0.5,
+        "reason_contains": ["similar"]
+      }
+    ]
+  }
+}

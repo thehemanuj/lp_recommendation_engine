@@ -1,0 +1,60 @@
+{
+  "id": "due_soon_tiebreak",
+  "description": "Similarity and role rate tied at zero history / equal rates — nearer deadline wins, but due contributes at most 0.05.",
+  "lxp_field": {
+    "label": "Employee Role",
+    "note": "Resolved via user_custom_data_map.is_lxp = 1"
+  },
+  "today": "2026-05-01",
+  "train": { "min_shared": 5, "top_k": 50 },
+  "corpus": {
+    "trainings": [
+      { "training_id": 501, "name": "Due Today", "object_types": [1] },
+      { "training_id": 502, "name": "Due Later", "object_types": [1] }
+    ],
+    "users": [
+      { "user_id": 1, "lxp_value": "Sales", "completed_training_ids": [501, 502] },
+      { "user_id": 2, "lxp_value": "Sales", "completed_training_ids": [501, 502] },
+      { "user_id": 3, "lxp_value": "Sales", "completed_training_ids": [501, 502] },
+      { "user_id": 4, "lxp_value": "Sales", "completed_training_ids": [501, 502] },
+      { "user_id": 5, "lxp_value": "Sales", "completed_training_ids": [501, 502] }
+    ]
+  },
+  "query": {
+    "user_id": 905,
+    "lxp_value": "Sales",
+    "assigned_trainings": [
+      {
+        "training_id": 501,
+        "training_name": "Due Today",
+        "status": 0,
+        "status_label": "not_started",
+        "end_date": "2026-05-01"
+      },
+      {
+        "training_id": 502,
+        "training_name": "Due Later",
+        "status": 0,
+        "status_label": "not_started",
+        "end_date": "2026-05-31"
+      }
+    ]
+  },
+  "expect": {
+    "case": "new_user",
+    "status": "ok",
+    "recommendation_order": [501, 502],
+    "checks": [
+      {
+        "training_id": 501,
+        "above": 502,
+        "min_score": 0.25,
+        "reason_contains": ["due-soon"]
+      },
+      {
+        "training_id": 502,
+        "max_score": 0.3
+      }
+    ]
+  }
+}

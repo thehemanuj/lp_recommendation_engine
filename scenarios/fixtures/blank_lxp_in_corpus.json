@@ -1,0 +1,63 @@
+{
+  "id": "blank_lxp_in_corpus",
+  "description": "Blank lxp_value users feed the global graph only. A Sales query gets role rate for Sales paths; paths finished only by blank users fall back to global completion rate (not zero).",
+  "lxp_field": {
+    "label": "Employee Role",
+    "note": "Resolved via user_custom_data_map.is_lxp = 1"
+  },
+  "today": "2026-05-01",
+  "train": { "min_shared": 5, "top_k": 50 },
+  "corpus": {
+    "trainings": [
+      { "training_id": 1201, "name": "Tagged Popular", "object_types": [1] },
+      { "training_id": 1202, "name": "Untagged Only", "object_types": [1] }
+    ],
+    "users": [
+      { "user_id": 1, "lxp_value": "Sales", "completed_training_ids": [1201] },
+      { "user_id": 2, "lxp_value": "Sales", "completed_training_ids": [1201] },
+      { "user_id": 3, "lxp_value": "Sales", "completed_training_ids": [1201] },
+      { "user_id": 4, "lxp_value": "", "completed_training_ids": [1202] },
+      { "user_id": 5, "lxp_value": "", "completed_training_ids": [1202] },
+      { "user_id": 6, "lxp_value": "", "completed_training_ids": [1202] },
+      { "user_id": 7, "lxp_value": "", "completed_training_ids": [1202] },
+      { "user_id": 8, "lxp_value": "", "completed_training_ids": [1202] }
+    ]
+  },
+  "query": {
+    "user_id": 915,
+    "lxp_value": "Sales",
+    "assigned_trainings": [
+      {
+        "training_id": 1201,
+        "training_name": "Tagged Popular",
+        "status": 0,
+        "status_label": "not_started"
+      },
+      {
+        "training_id": 1202,
+        "training_name": "Untagged Only",
+        "status": 0,
+        "status_label": "not_started"
+      }
+    ]
+  },
+  "expect": {
+    "case": "new_user",
+    "status": "ok",
+    "recommendation_order": [1201, 1202],
+    "checks": [
+      {
+        "training_id": 1201,
+        "above": 1202,
+        "min_score": 0.2,
+        "reason_contains": ["role completion"]
+      },
+      {
+        "training_id": 1202,
+        "min_score": 0.1,
+        "max_score": 0.2,
+        "reason_contains": ["role completion"]
+      }
+    ]
+  }
+}

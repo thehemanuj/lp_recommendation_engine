@@ -1,0 +1,53 @@
+{
+  "id": "duplicate_assigned_ids",
+  "description": "Side case: duplicate training_id rows in assigned payload. Current CF ranker scores each row separately (no dedupe).",
+  "lxp_field": {
+    "label": "Employee Role",
+    "note": "Resolved via user_custom_data_map.is_lxp = 1"
+  },
+  "today": "2026-05-01",
+  "train": { "min_shared": 5, "top_k": 50 },
+  "corpus": {
+    "trainings": [
+      { "training_id": 1401, "name": "Only Open", "object_types": [1] }
+    ],
+    "users": [
+      { "user_id": 1, "lxp_value": "Sales", "completed_training_ids": [1401] },
+      { "user_id": 2, "lxp_value": "Sales", "completed_training_ids": [1401] },
+      { "user_id": 3, "lxp_value": "Sales", "completed_training_ids": [1401] },
+      { "user_id": 4, "lxp_value": "Sales", "completed_training_ids": [1401] },
+      { "user_id": 5, "lxp_value": "Sales", "completed_training_ids": [1401] }
+    ]
+  },
+  "query": {
+    "user_id": 917,
+    "lxp_value": "Sales",
+    "assigned_trainings": [
+      {
+        "training_id": 1401,
+        "training_name": "Only Open",
+        "status": 0,
+        "status_label": "not_started"
+      },
+      {
+        "training_id": 1401,
+        "training_name": "Only Open Duplicate",
+        "status": 0,
+        "status_label": "not_started"
+      }
+    ]
+  },
+  "expect": {
+    "case": "new_user",
+    "status": "ok",
+    "exact_order": true,
+    "recommendation_order": [1401, 1401],
+    "checks": [
+      {
+        "training_id": 1401,
+        "min_score": 0.2,
+        "reason_contains": ["role completion"]
+      }
+    ]
+  }
+}

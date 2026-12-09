@@ -1,0 +1,68 @@
+{
+  "id": "due_cannot_beat_similarity",
+  "description": "Strong similarity neighbor due later still outranks a weakly related path due today (due weight is only 0.05).",
+  "lxp_field": {
+    "label": "Employee Role",
+    "note": "Resolved via user_custom_data_map.is_lxp = 1"
+  },
+  "today": "2026-05-01",
+  "train": { "min_shared": 5, "top_k": 50 },
+  "corpus": {
+    "trainings": [
+      { "training_id": 701, "name": "History", "object_types": [1] },
+      { "training_id": 702, "name": "Strong Neighbor Later", "object_types": [1] },
+      { "training_id": 703, "name": "Weak Due Today", "object_types": [3] }
+    ],
+    "users": [
+      { "user_id": 1, "lxp_value": "Sales", "completed_training_ids": [701, 702] },
+      { "user_id": 2, "lxp_value": "Sales", "completed_training_ids": [701, 702] },
+      { "user_id": 3, "lxp_value": "Sales", "completed_training_ids": [701, 702] },
+      { "user_id": 4, "lxp_value": "Sales", "completed_training_ids": [701, 702] },
+      { "user_id": 5, "lxp_value": "Sales", "completed_training_ids": [701, 702] }
+    ]
+  },
+  "query": {
+    "user_id": 907,
+    "lxp_value": "Sales",
+    "assigned_trainings": [
+      {
+        "training_id": 701,
+        "training_name": "History",
+        "status": 2,
+        "status_label": "completed"
+      },
+      {
+        "training_id": 702,
+        "training_name": "Strong Neighbor Later",
+        "status": 0,
+        "status_label": "not_started",
+        "end_date": "2026-06-01"
+      },
+      {
+        "training_id": 703,
+        "training_name": "Weak Due Today",
+        "status": 0,
+        "status_label": "not_started",
+        "end_date": "2026-05-01"
+      }
+    ]
+  },
+  "expect": {
+    "case": "mid_journey",
+    "status": "ok",
+    "recommendation_order": [702, 703],
+    "checks": [
+      {
+        "training_id": 702,
+        "above": 703,
+        "min_score": 0.8,
+        "reason_contains": ["similar"]
+      },
+      {
+        "training_id": 703,
+        "max_score": 0.1,
+        "reason_contains": ["due-soon"]
+      }
+    ]
+  }
+}

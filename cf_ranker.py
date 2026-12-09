@@ -5,16 +5,17 @@ Offline
 -------
 Build a sparse user x training completion matrix (optionally per role),
 compute cosine similarities from co-completion, keep top-K neighbors
-with a minimum shared-user gate.
+with a minimum shared-user gate. Also store per-training object-type
+composition vectors (weighted course > video > classroom > assessment).
 
 Online
 ------
 Candidates = assigned in-progress + not-started, excluding overdue.
-Score:
-  score = w_due * due_soon + w_sim * similarity + w_role * role_completion
+Score (sort by this only):
+  score = w_sim * similarity + w_role * role_completion + w_due * due_soon
 
-similarity aggregates with top-k mean over the user's completed
-(and lightly weighted in-progress) trainings to limit outlier effects.
+similarity = 0.4 * completion_sim + 0.6 * object_type_sim
+aggregated as top-k mean over completed (1.0) and in-progress (0.5) history.
 """
 
 from __future__ import annotations
@@ -29,13 +30,39 @@ from typing import Any
 
 
 DEFAULT_WEIGHTS = {
-    "due_soon": 0.20,
-    "similarity": 0.50,
-    "role_completion": 0.30,
+    "due_soon": 0.05,
+    "similarity": 0.70,
+    "role_completion": 0.25,
 }
+
+# Blend inside the similarity component.
+SIM_COMPLETION_WEIGHT = 0.4
+SIM_TYPE_WEIGHT = 0.6
 
 # In-progress history counts less than completed when scoring similarity.
 IN_PROGRESS_SIM_WEIGHT = 0.5
+
+# training_object.type constants (Learningpath TrainingObject model).
+TYPE_CLASSROOM = 0
+TYPE_COURSE = 1
+TYPE_ASSESSMENT = 3
+TYPE_VIDEO = 4
+
+TYPE_KEYS: tuple[str, ...] = ("classroom", "course", "assessment", "video")
+TYPE_ID_TO_KEY: dict[int, str] = {
+    TYPE_CLASSROOM: "classroom",
+    TYPE_COURSE: "course",
+    TYPE_ASSESSMENT: "assessment",
+    TYPE_VIDEO: "video",
+}
+
+# Higher weight => type contributes more to composition / similarity.
+OBJECT_TYPE_WEIGHTS: dict[int, float] = {
+    TYPE_COURSE: 1.0,
+    TYPE_VIDEO: 0.7,
+    TYPE_CLASSROOM: 0.5,
+    TYPE_ASSESSMENT: 0.3,
+}
 
 
 def _parse_date(value: Any) -> date | None:
@@ -96,6 +123,82 @@ def _as_int(value: Any) -> int | None:
         return None
 
 
+def build_type_proportions(type_counts: dict[int, int]) -> dict[str, float]:
+    """
+    Weighted composition vector for one training.
+
+    proportion(type) = (count(type) * weight(type)) / sum_j(count(j) * weight(j))
+    """
+    scores: dict[str, float] = {key: 0.0 for key in TYPE_KEYS}
+    total = 0.0
+    for type_id, count in type_counts.items():
+        tid = _as_int(type_id)
+        n = _as_int(count) or 0
+        if tid is None or n <= 0:
+            continue
+        key = TYPE_ID_TO_KEY.get(tid)
+        if not key:
+            continue
+        weighted = float(n) * float(OBJECT_TYPE_WEIGHTS.get(tid, 0.5))
+        scores[key] += weighted
+        total += weighted
+    if total <= 0:
+        return {key: 0.0 for key in TYPE_KEYS}
+    return {key: round(scores[key] / total, 6) for key in TYPE_KEYS}
+
+
+def build_type_profiles_from_rows(
+    object_type_rows: list[tuple],
+) -> dict[int, dict[str, float]]:
+    """
+    From (training_id, type) rows build training_id -> weighted proportions.
+    """
+    counts: dict[int, dict[int, int]] = defaultdict(lambda: defaultdict(int))
+    for training_id, type_id in object_type_rows:
+        tid = _as_int(training_id)
+        typ = _as_int(type_id)
+        if tid is None or typ is None:
+            continue
+        if typ not in TYPE_ID_TO_KEY:
+            continue
+        counts[tid][typ] += 1
+    return {
+        tid: build_type_proportions(dict(type_counts))
+        for tid, type_counts in counts.items()
+    }
+
+
+def type_vector(proportions: dict[str, float] | None) -> list[float]:
+    props = proportions or {}
+    return [float(props.get(key, 0.0) or 0.0) for key in TYPE_KEYS]
+
+
+def cosine_similarity(a: list[float], b: list[float]) -> float:
+    if not a or not b or len(a) != len(b):
+        return 0.0
+    dot = 0.0
+    na = 0.0
+    nb = 0.0
+    for x, y in zip(a, b):
+        dot += x * y
+        na += x * x
+        nb += y * y
+    if na <= 0.0 or nb <= 0.0:
+        return 0.0
+    return dot / math.sqrt(na * nb)
+
+
+def object_type_similarity(
+    candidate_id: int,
+    history_id: int,
+    type_profiles: dict[int, dict[str, float]],
+) -> float:
+    return cosine_similarity(
+        type_vector(type_profiles.get(candidate_id)),
+        type_vector(type_profiles.get(history_id)),
+    )
+
+
 def build_completion_index(
     rows: list[tuple],
 ) -> tuple[
@@ -105,7 +208,7 @@ def build_completion_index(
     dict[str, set[Any]],
 ]:
     """
-    From DB rows (user_id, designation, training_id) with completed trainings.
+    From (user_id, designation/lxp_value, training_id) completed-training rows.
 
     Returns
     -------
@@ -220,9 +323,14 @@ def train_cf_model(
     min_shared: int = 5,
     top_k: int = 50,
     build_per_role: bool = True,
+    object_type_rows: list[tuple] | None = None,
+    type_profiles: dict[int, dict[str, float]] | None = None,
 ) -> dict[str, Any]:
     """
     Train CF artifact from completed (user_id, designation, training_id) rows.
+
+    Optionally include object-type composition profiles from
+    (training_id, type) rows or a precomputed type_profiles map.
     """
     user_trainings, user_role, training_users, role_users = build_completion_index(rows)
     global_neighbors = _pairwise_cosine_from_users(
@@ -257,6 +365,11 @@ def train_cf_model(
         user_trainings, user_role, role_users
     )
 
+    profiles = type_profiles
+    if profiles is None and object_type_rows is not None:
+        profiles = build_type_profiles_from_rows(object_type_rows)
+    profiles = profiles or {}
+
     return {
         "model_type": "item_item_cf",
         "min_shared": min_shared,
@@ -268,6 +381,16 @@ def train_cf_model(
         "neighbors_by_role": neighbors_by_role,
         "role_completion": role_completion,
         "global_completion": global_completion,
+        "type_profiles": profiles,
+        "type_profile_count": len(profiles),
+        "object_type_weights": {
+            TYPE_ID_TO_KEY[k]: v for k, v in OBJECT_TYPE_WEIGHTS.items()
+        },
+        "similarity_blend": {
+            "completion": SIM_COMPLETION_WEIGHT,
+            "object_type": SIM_TYPE_WEIGHT,
+        },
+        "score_weights": dict(DEFAULT_WEIGHTS),
     }
 
 
@@ -288,6 +411,9 @@ def write_cf_model(model: dict[str, Any], path: str | Path) -> Path:
         },
         "global_completion": {
             str(k): v for k, v in (model.get("global_completion") or {}).items()
+        },
+        "type_profiles": {
+            str(k): v for k, v in (model.get("type_profiles") or {}).items()
         },
     }
     out = Path(path)
@@ -310,12 +436,16 @@ def load_cf_model(path: str | Path) -> dict[str, Any]:
     global_completion = {
         int(k): dict(v) for k, v in (payload.get("global_completion") or {}).items()
     }
+    type_profiles = {
+        int(k): dict(v) for k, v in (payload.get("type_profiles") or {}).items()
+    }
     return {
         **payload,
         "neighbors": neighbors,
         "neighbors_by_role": neighbors_by_role,
         "role_completion": role_completion,
         "global_completion": global_completion,
+        "type_profiles": type_profiles,
     }
 
 
@@ -346,50 +476,74 @@ def similarity_to_history(
     history: list[tuple[int, float]],
     neighbor_maps: dict[int, dict[int, float]],
     *,
+    type_profiles: dict[int, dict[str, float]] | None = None,
     top_k_mean: int = 2,
-) -> tuple[float, list[dict]]:
+    completion_weight: float = SIM_COMPLETION_WEIGHT,
+    type_weight: float = SIM_TYPE_WEIGHT,
+) -> tuple[float, list[dict], dict[str, float]]:
     """
     Aggregate similarity of candidate to user's history.
 
+    Per history item H:
+      combined = completion_weight * sim_cf(C,H) + type_weight * sim_type(C,H)
+    then take top-k mean of (combined * history_weight).
+
+    Also returns aggregate completion / object-type similarities
+    (top-k mean of each raw sim * history_weight) for UI.
+
     history: list of (training_id, weight) where weight is 1.0 completed,
     0.5 in-progress.
-
-    Uses top-k mean of weighted pairwise sims to reduce outlier/max issues.
     """
-    weighted: list[tuple[float, int, float]] = []
+    profiles = type_profiles or {}
+    hist_weight = {hid: w for hid, w in history}
+    weighted: list[tuple[float, int, float, float, float, float]] = []
     for hid, weight in history:
         if hid == candidate_id:
             continue
         # Prefer sim from candidate's neighbor list, else reverse
-        sim = neighbor_maps.get(candidate_id, {}).get(hid)
-        if sim is None:
-            sim = neighbor_maps.get(hid, {}).get(candidate_id)
-        if sim is None:
+        sim_cf = neighbor_maps.get(candidate_id, {}).get(hid)
+        if sim_cf is None:
+            sim_cf = neighbor_maps.get(hid, {}).get(candidate_id)
+        sim_cf = float(sim_cf) if sim_cf is not None else 0.0
+        sim_type = object_type_similarity(candidate_id, hid, profiles)
+        if sim_cf <= 0.0 and sim_type <= 0.0:
             continue
-        weighted.append((float(sim) * float(weight), hid, float(sim)))
+        w = float(weight)
+        combined = (
+            float(completion_weight) * sim_cf + float(type_weight) * sim_type
+        )
+        weighted.append(
+            (combined * w, hid, combined, sim_cf, sim_type, w)
+        )
 
+    empty_parts = {
+        "completion_similarity": 0.0,
+        "object_type_similarity": 0.0,
+    }
     if not weighted:
-        return 0.0, []
+        return 0.0, [], empty_parts
 
     weighted.sort(key=lambda row: -row[0])
     selected = weighted[: max(1, top_k_mean)]
-    score = sum(row[0] for row in selected) / len(selected)
-    detail = [
-        {"training_id": hid, "similarity": round(raw, 6), "weight": weight}
-        for _, hid, raw in selected
-        for weight in [next(w for t, w in history if t == hid)]
-    ]
-    # Rebuild detail cleanly
-    hist_weight = {hid: w for hid, w in history}
+    n = len(selected)
+    score = sum(row[0] for row in selected) / n
+    completion_agg = sum(row[3] * row[5] for row in selected) / n
+    type_agg = sum(row[4] * row[5] for row in selected) / n
     detail = [
         {
             "training_id": hid,
-            "similarity": round(raw, 6),
+            "similarity": round(combined, 6),
+            "completion_similarity": round(sim_cf, 6),
+            "object_type_similarity": round(sim_type, 6),
             "weight": hist_weight.get(hid, 1.0),
         }
-        for _, hid, raw in selected
+        for _, hid, combined, sim_cf, sim_type, _w in selected
     ]
-    return round(score, 6), detail
+    parts = {
+        "completion_similarity": round(completion_agg, 6),
+        "object_type_similarity": round(type_agg, 6),
+    }
+    return round(score, 6), detail, parts
 
 
 def role_completion_score(
@@ -501,19 +655,20 @@ def rank_assigned_with_cf(
     ]
 
     neighbor_maps = _neighbor_map(model, role)
+    type_profiles = model.get("type_profiles") or {}
     scored: list[dict] = []
     for row in open_rows:
         tid = int(row["training_id"])
         due = due_soon_score(row, today=today)
-        sim, sim_detail = similarity_to_history(
+        sim, sim_detail, sim_parts = similarity_to_history(
             tid,
             history,
             neighbor_maps,
+            type_profiles=type_profiles,
             top_k_mean=top_k_mean,
         )
         role_rate = role_completion_score(model, tid, role)
-        # Blended score kept for debugging / UI; ordering is tiered:
-        # due-soon first, then similarity, then role completion.
+        # Rank solely by blended score.
         total = (
             weights["due_soon"] * due
             + weights["similarity"] * sim
@@ -530,11 +685,17 @@ def rank_assigned_with_cf(
                 "end_date": str(end_date_of(row)) if end_date_of(row) else None,
                 "due_soon_score": round(due, 6),
                 "similarity_score": sim,
+                "completion_similarity_score": sim_parts.get(
+                    "completion_similarity", 0.0
+                ),
+                "object_type_similarity_score": sim_parts.get(
+                    "object_type_similarity", 0.0
+                ),
                 "similarity_detail": sim_detail,
                 "role_completion_score": round(role_rate, 6),
                 "score": round(total, 6),
                 "source": source,
-                "rule": "cf_due_sim_role",
+                "rule": "cf_sim_role_due",
                 "confidence": round(sim, 6) if sim else None,
                 "lift": None,
                 "support": None,
@@ -545,10 +706,6 @@ def rank_assigned_with_cf(
 
     scored.sort(
         key=lambda r: (
-            0 if float(r["due_soon_score"]) > 0 else 1,  # deadline items first
-            -float(r["due_soon_score"]),
-            -float(r["similarity_score"]),
-            -float(r["role_completion_score"]),
             -float(r["score"]),
             int(r["training_id"]),
         )

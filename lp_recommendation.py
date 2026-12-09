@@ -1,36 +1,29 @@
 """
 Training recommendations via Apriori association rules + assigned-pool hybrid.
 
+No database access — all inputs come from API payloads / JSON artifacts.
+
 Hybrid design
 -------------
 1. Candidate pool = this user's assigned trainings that are not completed.
 2. ML/association rules rank when history matches.
 3. Case ladder + popularity/curriculum fallbacks when data is thin or novel.
 
-Each training basket used for Apriori = [designation] + completed training IDs.
-Designation comes from user_custom_fields + ucfref_* (via user_custom_data_map).
+Each training basket used for Apriori = [lxp_value/designation] + completed IDs.
 """
 
 from __future__ import annotations
 
 import json
-import os
-import re
 from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
-import mysql.connector
 import pandas as pd
-from dotenv import load_dotenv
 from mlxtend.frequent_patterns import apriori, association_rules
 from mlxtend.preprocessing import TransactionEncoder
 
-_APP_DIR = Path(__file__).resolve().parent
-load_dotenv(_APP_DIR / ".env")
-load_dotenv("/Users/sbmac/Desktop/Ayush/atum-erbium/src/.env")
-
-# user_training_records.status: 0=not started, 1=in progress, 2=completed
+# Assigned training status: 0=not started, 1=in progress, 2=completed
 STATUS_NOT_STARTED = 0
 STATUS_IN_PROGRESS = 1
 STATUS_COMPLETED = 2
@@ -41,152 +34,6 @@ STATUS_LABELS = {
     STATUS_COMPLETED: "completed",
 }
 
-# Set this to user_custom_data_map.field_name for the designation custom field.
-# Example for evolve-demo: "fn68abf9d5bcf71"
-# That maps to user_custom_fields.field{N} and table ucfref_{field_name}.
-DESIGNATION_CUSTOM_FIELD_NAME = "Employee Role"
-
-FETCH_CUSTOM_FIELD_MAP_SQL = """
-SELECT
-    field_number,
-    field_name,
-    field_label,
-    field_reference_table,
-    reference_field
-FROM user_custom_data_map
-WHERE field_active = 1
-  AND field_label = %s
-LIMIT 1
-"""
-
-FETCH_TRAINING_NAMES_SQL = """
-SELECT id, name
-FROM training
-WHERE id IN ({placeholders})
-"""
-
-_SAFE_IDENT = re.compile(r"^[A-Za-z0-9_]+$")
-
-
-class Data:
-    def __init__(self) -> None:
-        self.connection = mysql.connector.connect(
-            host=os.getenv("DB_HOST"),
-            port=int(os.getenv("DB_PORT", 3306)),
-            user=os.getenv("DB_USERNAME"),
-            password=os.getenv("DB_PASSWORD"),
-            database="tvs_db",
-        )
-
-    def fetch_data(self, query: str, params: tuple | None = None) -> list[tuple]:
-        cursor = self.connection.cursor()
-        try:
-            cursor.execute(query, params or ())
-            return cursor.fetchall()
-        finally:
-            cursor.close()
-
-    def close(self) -> None:
-        if self.connection.is_connected():
-            self.connection.close()
-
-
-def _safe_ident(value: str, label: str) -> str:
-    if not value or not _SAFE_IDENT.match(value):
-        raise ValueError(f"Unsafe or empty SQL identifier for {label}: {value!r}")
-    return value
-
-
-def resolve_designation_field_map(
-    data: Data,
-    field_name: str | None = None,
-) -> dict[str, Any]:
-    """
-    Resolve designation column + ref table from user_custom_data_map.
-
-    Uses DESIGNATION_CUSTOM_FIELD_NAME (user_custom_data_map.field_name).
-    """
-    name = (field_name if field_name is not None else DESIGNATION_CUSTOM_FIELD_NAME).strip()
-    if not name:
-        raise ValueError(
-            "Set DESIGNATION_CUSTOM_FIELD_NAME to user_custom_data_map.field_name "
-            '(e.g. "fn68abf9d5bcf71") before fetching training data.'
-        )
-
-    rows = data.fetch_data(FETCH_CUSTOM_FIELD_MAP_SQL, (name,))
-    if not rows:
-        raise ValueError(
-            f"No active user_custom_data_map row found for field_name={name!r}"
-        )
-
-    field_number, field_name_db, field_label, ref_table, ref_field = rows[0]
-    field_number = int(field_number)
-    if field_number < 1 or field_number > 60:
-        raise ValueError(f"Unexpected field_number={field_number}")
-
-    field_column = f"field{field_number}"
-    # Prefer explicit reference table; otherwise ucfref_{field_name}
-    if ref_table:
-        reference_table = str(ref_table).strip()
-    else:
-        reference_table = f"ucfref_{field_name_db}"
-
-    reference_field = (ref_field or "name").strip()
-
-    return {
-        "field_number": field_number,
-        "field_name": str(field_name_db),
-        "field_label": field_label,
-        "field_column": _safe_ident(field_column, "field_column"),
-        "reference_table": _safe_ident(reference_table, "reference_table"),
-        "reference_field": _safe_ident(reference_field, "reference_field"),
-    }
-
-
-def build_user_trainings_sql(field_map: dict[str, Any]) -> str:
-    """
-    Build the training-history query using the resolved custom-field map.
-
-    user_custom_fields.<field_column> holds the designation id.
-    <reference_table>.<reference_field> holds the designation name.
-    """
-    field_column = field_map["field_column"]
-    reference_table = field_map["reference_table"]
-    reference_field = field_map["reference_field"]
-
-    return f"""
-SELECT
-    ucf.user_id,
-    ref.`{reference_field}` AS designation,
-    utr.training_id
-FROM user_custom_fields ucf
-INNER JOIN `{reference_table}` ref
-    ON ref.id = CAST(ucf.`{field_column}` AS UNSIGNED)
-   AND ref.active = 1
-LEFT JOIN user_training_records utr
-    ON utr.user_id = ucf.user_id
-   AND utr.status = %s
-   AND utr.active = 1
-WHERE ucf.`{field_column}` IS NOT NULL
-  AND ucf.`{field_column}` != ''
-  AND ucf.`{field_column}` != 'NULL'
-"""
-
-
-def fetch_user_training_rows(
-    data: Data,
-    field_name: str | None = None,
-    status: int = STATUS_COMPLETED,
-) -> tuple[list[tuple], dict[str, Any]]:
-    """
-    Fetch (user_id, designation, training_id) rows for Apriori.
-
-    Returns (rows, field_map).
-    """
-    field_map = resolve_designation_field_map(data, field_name=field_name)
-    sql = build_user_trainings_sql(field_map)
-    rows = data.fetch_data(sql, (status,))
-    return rows, field_map
 
 def training_item(training_id: Any) -> str:
     """Stable Apriori item key for a training id."""
@@ -195,7 +42,7 @@ def training_item(training_id: Any) -> str:
 
 def build_transactions(rows: list[tuple]) -> tuple[list[list[str]], set[str]]:
     """
-    Group DB rows into Apriori baskets.
+    Group (user_id, designation/lxp_value, training_id) rows into Apriori baskets.
 
     Returns
     -------
@@ -1214,212 +1061,8 @@ def recommend_from_items(
     }
 
 
-def attach_training_names(data: Data, suggestions: list[dict]) -> list[dict]:
-    """Optional display labels; Apriori itself uses IDs only."""
-    ids = [s["training_id"] for s in suggestions]
-    if not ids:
-        return suggestions
-
-    placeholders = ", ".join(["%s"] * len(ids))
-    rows = data.fetch_data(
-        FETCH_TRAINING_NAMES_SQL.format(placeholders=placeholders),
-        tuple(ids),
-    )
-    name_by_id = {int(tid): name for tid, name in rows}
-    for item in suggestions:
-        item["training_name"] = name_by_id.get(item["training_id"])
-    return suggestions
-
-
-def main() -> None:
-    data = Data()
-    try:
-        if not data.connection.is_connected():
-            print("Database connection failed")
-            return
-
-        print("Database connected successfully")
-        rows, field_map = fetch_user_training_rows(data)
-        print(
-            f"Designation field: {field_map['field_name']} "
-            f"({field_map['field_label']}) -> "
-            f"user_custom_fields.{field_map['field_column']} / "
-            f"{field_map['reference_table']}.{field_map['reference_field']}"
-        )
-        print(f"Fetched {len(rows)} user-training rows (status={STATUS_COMPLETED})")
-
-        transactions, designations = build_transactions(rows)
-        print(
-            f"Built {len(transactions)} transactions across "
-            f"{len(designations)} designations"
-        )
-
-        if not transactions:
-            print("No training data available")
-            return
-
-        rules = train_rules(transactions, min_support=0.05, min_confidence=0.2)
-        print(f"Mined {len(rules)} association rules")
-
-        rules_path = write_rules_json(
-            rules,
-            Path(__file__).resolve().parent / "association_rules.json",
-            transactions=transactions,
-            designations=designations,
-        )
-        print(f"Wrote model artifact (rules + popularity) to {rules_path}")
-
-        from cf_ranker import train_cf_model, write_cf_model, rank_assigned_with_cf
-
-        cf_model = train_cf_model(rows, min_shared=5, top_k=50)
-        cf_path = write_cf_model(
-            cf_model,
-            Path(__file__).resolve().parent / "similarity_model.json",
-        )
-        print(
-            f"Wrote CF similarity model to {cf_path} "
-            f"(users={cf_model['user_count']}, trainings={cf_model['training_count']}, "
-            f"roles={cf_model['role_count']})"
-        )
-
-        rules_list, _, model_meta = load_rules_json(rules_path)
-        print(
-            f"Model meta: quality={model_meta['data_quality']}, "
-            f"transactions={model_meta['transaction_count']}, "
-            f"rules={model_meta['rule_count']}"
-        )
-
-        # Prefer a designation that actually has completed-training popularity
-        # (set iteration order is arbitrary and may pick a sparse role).
-        role_pop_table = model_meta.get("popularity_by_role") or {}
-        if role_pop_table:
-            sample_designation = max(
-                role_pop_table.items(),
-                key=lambda kv: sum(kv[1].values()),
-            )[0]
-        else:
-            sample_designation = next(iter(designations))
-
-        print(f"\n--- Cold start for '{sample_designation}' (no trainings) ---")
-        cold = suggest_trainings(
-            rules_list,
-            transactions,
-            designation=sample_designation,
-            completed_training_ids=[],
-            designations=designations,
-            top_n=5,
-            popularity_overall=model_meta["popularity_overall"],
-            popularity_by_role=model_meta["popularity_by_role"],
-        )
-        cold = attach_training_names(data, cold)
-        if not cold:
-            print("(no cold-start suggestions)")
-        for item in cold:
-            print(item)
-
-        sample_trainings: list[str] = []
-        for basket in transactions:
-            if sample_designation in basket and len(basket) > 2:
-                sample_trainings = [t for t in basket if t != sample_designation][:2]
-                break
-
-        print(
-            f"\n--- Recommendations for '{sample_designation}' "
-            f"with training_ids {sample_trainings} ---"
-        )
-        warm = suggest_trainings(
-            rules_list,
-            transactions,
-            designation=sample_designation,
-            completed_training_ids=sample_trainings,
-            designations=designations,
-            top_n=5,
-            popularity_overall=model_meta["popularity_overall"],
-            popularity_by_role=model_meta["popularity_by_role"],
-        )
-        warm = attach_training_names(data, warm)
-        if not warm:
-            print("(no warm suggestions)")
-        for item in warm:
-            print(item)
-
-        # Demo assigned-pool hybrid path
-        demo_assigned = [
-            {"training_id": int(t), "status": STATUS_COMPLETED}
-            for t in sample_trainings
-        ]
-        # Add a few open trainings from popularity if possible
-        role_pop = role_pop_table.get(sample_designation, {})
-        for tid, _ in sorted(role_pop.items(), key=lambda kv: -kv[1])[:5]:
-            if tid not in {int(x) for x in sample_trainings}:
-                demo_assigned.append(
-                    {"training_id": int(tid), "status": STATUS_NOT_STARTED}
-                )
-        # Ensure at least one in-progress example when we have open items
-        if len(demo_assigned) > len(sample_trainings) + 1:
-            demo_assigned[-1]["status"] = STATUS_IN_PROGRESS
-
-        print(f"\n--- Assigned-pool hybrid (Apriori fallback) for '{sample_designation}' ---")
-        print(f"demo assigned pool size={len(demo_assigned)}")
-        hybrid = recommend_assigned_pool(
-            role=sample_designation,
-            assigned_trainings=demo_assigned,
-            rules=rules_list,
-            designations=designations,
-            transactions=transactions,
-            popularity_overall=model_meta["popularity_overall"],
-            popularity_by_role=model_meta["popularity_by_role"],
-            data_quality=model_meta["data_quality"],
-            top_n=5,
-        )
-        print(
-            f"case={hybrid['case']} status={hybrid['status']} "
-            f"reasons_mode={hybrid['reasons_mode']}"
-        )
-        hybrid["recommendations"] = attach_training_names(
-            data, hybrid.get("recommendations") or []
-        )
-        for item in hybrid["recommendations"]:
-            print(item)
-
-        # CF ranker demo with synthetic deadlines
-        from datetime import date, timedelta
-
-        cf_demo = []
-        for i, row in enumerate(demo_assigned):
-            item = dict(row)
-            if int(item.get("status", 0)) != STATUS_COMPLETED:
-                item["end_date"] = str(date.today() + timedelta(days=3 + i * 5))
-            cf_demo.append(item)
-        print(f"\n--- Assigned-pool CF ranker for '{sample_designation}' ---")
-        cf_result = rank_assigned_with_cf(
-            model=cf_model,
-            role=sample_designation,
-            assigned_trainings=cf_demo,
-            top_n=5,
-        )
-        print(
-            f"case={cf_result['case']} status={cf_result['status']} "
-            f"reasons_mode={cf_result['reasons_mode']}"
-        )
-        cf_result["recommendations"] = attach_training_names(
-            data, cf_result.get("recommendations") or []
-        )
-        for item in cf_result["recommendations"]:
-            print(
-                {
-                    "training_id": item.get("training_id"),
-                    "training_name": item.get("training_name"),
-                    "score": item.get("score"),
-                    "due_soon_score": item.get("due_soon_score"),
-                    "similarity_score": item.get("similarity_score"),
-                    "role_completion_score": item.get("role_completion_score"),
-                    "reason": item.get("reason"),
-                }
-            )
-    finally:
-        data.close()
-
-
 if __name__ == "__main__":
-    main()
+    print(
+        "lp_recommendation is a library module (no DB). "
+        "Use POST /train and POST /recommend, or: python3 scenarios/run_scenarios.py"
+    )

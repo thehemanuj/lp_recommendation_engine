@@ -1,0 +1,62 @@
+{
+  "id": "flat_zero_signals",
+  "description": "Empty corpus completions and no deadlines — all open scores are 0; order falls back to ascending training_id.",
+  "lxp_field": {
+    "label": "Employee Role",
+    "note": "Resolved via user_custom_data_map.is_lxp = 1"
+  },
+  "today": "2026-05-01",
+  "train": { "min_shared": 5, "top_k": 50 },
+  "corpus": {
+    "trainings": [
+      { "training_id": 1103, "name": "C", "object_types": [] },
+      { "training_id": 1101, "name": "A", "object_types": [] },
+      { "training_id": 1102, "name": "B", "object_types": [] }
+    ],
+    "users": []
+  },
+  "query": {
+    "user_id": 914,
+    "lxp_value": "Sales",
+    "assigned_trainings": [
+      {
+        "training_id": 1103,
+        "training_name": "C",
+        "status": 0,
+        "status_label": "not_started"
+      },
+      {
+        "training_id": 1101,
+        "training_name": "A",
+        "status": 0,
+        "status_label": "not_started"
+      },
+      {
+        "training_id": 1102,
+        "training_name": "B",
+        "status": 0,
+        "status_label": "not_started"
+      }
+    ]
+  },
+  "expect": {
+    "case": "new_user",
+    "status": "ok",
+    "recommendation_order": [1101, 1102, 1103],
+    "checks": [
+      {
+        "training_id": 1101,
+        "max_score": 0.0,
+        "reason_contains": ["limited behavioral signal"]
+      },
+      {
+        "training_id": 1102,
+        "max_score": 0.0
+      },
+      {
+        "training_id": 1103,
+        "max_score": 0.0
+      }
+    ]
+  }
+}

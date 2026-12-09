@@ -1,0 +1,28 @@
+{
+  "id": "no_assignments",
+  "description": "Query has an LXP value but an empty assigned list — no recommendations.",
+  "lxp_field": {
+    "label": "Employee Role",
+    "note": "Resolved via user_custom_data_map.is_lxp = 1"
+  },
+  "today": "2026-05-01",
+  "train": { "min_shared": 5, "top_k": 50 },
+  "corpus": {
+    "trainings": [
+      { "training_id": 101, "name": "Any", "object_types": [1] }
+    ],
+    "users": [
+      { "user_id": 1, "lxp_value": "Sales", "completed_training_ids": [101] }
+    ]
+  },
+  "query": {
+    "user_id": 908,
+    "lxp_value": "Sales",
+    "assigned_trainings": []
+  },
+  "expect": {
+    "case": "no_assignments",
+    "status": "no_assignments",
+    "recommendation_order": []
+  }
+}

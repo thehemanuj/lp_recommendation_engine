@@ -1,0 +1,63 @@
+{
+  "id": "continue_not_pinned_first",
+  "description": "In-progress is labeled continue but a not-started path with a higher blended score still ranks above it.",
+  "lxp_field": {
+    "label": "Employee Role",
+    "note": "Resolved via user_custom_data_map.is_lxp = 1"
+  },
+  "today": "2026-05-01",
+  "train": { "min_shared": 5, "top_k": 50 },
+  "corpus": {
+    "trainings": [
+      { "training_id": 1301, "name": "History", "object_types": [1] },
+      { "training_id": 1302, "name": "Strong Next", "object_types": [1] },
+      { "training_id": 1303, "name": "Weak In Progress", "object_types": [3] }
+    ],
+    "users": [
+      { "user_id": 1, "lxp_value": "Sales", "completed_training_ids": [1301, 1302] },
+      { "user_id": 2, "lxp_value": "Sales", "completed_training_ids": [1301, 1302] },
+      { "user_id": 3, "lxp_value": "Sales", "completed_training_ids": [1301, 1302] },
+      { "user_id": 4, "lxp_value": "Sales", "completed_training_ids": [1301, 1302] },
+      { "user_id": 5, "lxp_value": "Sales", "completed_training_ids": [1301, 1302] }
+    ]
+  },
+  "query": {
+    "user_id": 916,
+    "lxp_value": "Sales",
+    "assigned_trainings": [
+      {
+        "training_id": 1301,
+        "training_name": "History",
+        "status": 2,
+        "status_label": "completed"
+      },
+      {
+        "training_id": 1303,
+        "training_name": "Weak In Progress",
+        "status": 1,
+        "status_label": "in_progress",
+        "end_date": "2026-05-02"
+      },
+      {
+        "training_id": 1302,
+        "training_name": "Strong Next",
+        "status": 0,
+        "status_label": "not_started",
+        "end_date": "2026-06-01"
+      }
+    ]
+  },
+  "expect": {
+    "case": "mid_journey",
+    "status": "ok",
+    "recommendation_order": [1302, 1303],
+    "checks": [
+      {
+        "training_id": 1302,
+        "above": 1303,
+        "min_score": 0.8,
+        "reason_contains": ["similar"]
+      }
+    ]
+  }
+}

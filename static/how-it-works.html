@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>How recommendations work</title>
+  <link rel="stylesheet" href="/lp-recommendation/static/playground.css" />
+</head>
+<body>
+  <div class="app explain">
+    <header class="topbar">
+      <div>
+        <p class="eyebrow">LP recommendation engine</p>
+        <h1>How recommendations are calculated</h1>
+      </div>
+      <a class="action primary" href="/lp-recommendation/">← Back to playground</a>
+    </header>
+
+    <p class="lede">
+      Open assigned trainings are ranked by a single blended score.
+      Similarity mixes completion co-occurrence with object-type composition
+      (courses weighted highest, then video, then classroom, then assessment).
+    </p>
+
+    <section class="panel">
+      <h3>1. Candidates</h3>
+      <ul class="plain">
+        <li>Included: assigned in-progress or not-started</li>
+        <li>Excluded: completed and overdue (end date before today)</li>
+      </ul>
+    </section>
+
+    <section class="panel">
+      <h3>2. Final score (sort key)</h3>
+      <div class="formula">
+        score = 0.70·similarity + 0.25·role_completion + 0.05·due_soon
+      </div>
+      <p class="meta">Recommendations are ordered by this score only (highest first).</p>
+    </section>
+
+    <section class="panel">
+      <h3>3. Similarity (inside the 60%)</h3>
+      <div class="formula">
+        similarity_pair(C, H) = 0.40·completion_sim(C, H) + 0.60·object_type_sim(C, H)
+      </div>
+      <ul class="plain">
+        <li><strong>completion_sim</strong> — item–item cosine from who completed both trainings</li>
+        <li><strong>object_type_sim</strong> — cosine of weighted type-composition vectors</li>
+        <li>History weights: completed = 1.0, in-progress = 0.5</li>
+        <li>Aggregate: top‑2 mean of (pair_sim × history_weight)</li>
+      </ul>
+    </section>
+
+    <section class="panel">
+      <h3>4. Object-type composition</h3>
+      <p>From active objects on a training (classroom=0, course=1, assessment=3, video=4):</p>
+      <div class="formula">
+        score(type) = count(type) × weight(type)<br />
+        proportion(type) = score(type) / Σ score(types)
+      </div>
+      <table class="math-table">
+        <thead>
+          <tr><th>Type</th><th>Weight</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Course</td><td>1.0</td></tr>
+          <tr><td>Video</td><td>0.7</td></tr>
+          <tr><td>Classroom</td><td>0.5</td></tr>
+          <tr><td>Assessment</td><td>0.3</td></tr>
+        </tbody>
+      </table>
+      <p class="meta">
+        Example: 5 courses, 2 videos, 3 assessments → scores 5.0, 1.4, 0.9 (total 7.3)
+        → proportions ≈ course 0.685, video 0.192, assessment 0.123.
+      </p>
+      <div class="formula">
+        object_type_sim(A, B) = cosine(proportions_A, proportions_B)
+      </div>
+    </section>
+
+    <section class="panel">
+      <h3>5. Role completion &amp; due soon</h3>
+      <div class="formula">
+        role_completion = completed_in_role(training) / users_in_role
+      </div>
+      <div class="formula">
+        due_soon = 1 / (1 + days_until_end) &nbsp; (no deadline → 0)
+      </div>
+      <p class="meta">Due soon is scoring-only — not used when training the completion similarity model.</p>
+    </section>
+
+    <section class="panel accent">
+      <h3>6. Mini example</h3>
+      <div class="calc">
+        <div>completion_sim(C, H) = 0.40 &nbsp; object_type_sim(C, H) = 1.00</div>
+        <div>pair = 0.40·0.40 + 0.60·1.00 = <strong>0.76</strong> (history weight 1.0)</div>
+        <div>due_soon = 0.25 &nbsp; role_rate = 0.35</div>
+        <div class="formula inline">
+          score = 0.70·0.76 + 0.25·0.35 + 0.05·0.25 = 0.532 + 0.0875 + 0.0125 = <strong>0.632</strong>
+        </div>
+      </div>
+    </section>
+
+    <div class="page1-actions">
+      <a class="action primary" href="/lp-recommendation/">Open playground</a>
+    </div>
+  </div>
+</body>
+</html>

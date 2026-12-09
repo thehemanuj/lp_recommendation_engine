@@ -1,10 +1,13 @@
 """
 Recommendation API + playground.
 
-GET  /                     -> playground UI
-GET  /api/playground/users -> hardcoded showcase users (page 1)
+GET  /                        -> playground UI
+GET  /how-it-works            -> ranking maths / process page
+GET  /api/payload-schema      -> POST /train and POST /recommend body formats
+GET  /api/playground/users    -> hardcoded showcase users (page 1)
 GET  /api/playground/users/<id> -> user detail + tops (page 2 seed)
-POST /recommend            -> recommendations (supports simulated completed ids)
+POST /train                   -> train CF from corpus, store instances/<instance>.json
+POST /recommend               -> load instance weights, rank query user
 GET  /health
 """
 
@@ -15,19 +18,26 @@ from pathlib import Path
 
 from flask import Flask, jsonify, request, send_from_directory
 
-from cf_ranker import load_cf_model, train_cf_model, write_cf_model
+from cf_ranker import load_cf_model, rank_assigned_with_cf
+from corpus_payload import (
+    PAYLOAD_SCHEMA,
+    attach_names_from_map,
+    parse_today,
+    training_name_map,
+    validate_recommend_body,
+    validate_train_body,
+)
+from instance_store import (
+    instance_model_exists,
+    load_instance_model,
+    sanitize_instance,
+    train_instance_model,
+)
 from lp_recommendation import (
-    Data,
     attach_reasons,
-    attach_training_names,
-    build_popularity_stats,
-    build_transactions,
-    fetch_user_training_rows,
     load_rules_json,
     recommend_assigned_pool,
     recommend_from_items,
-    train_rules,
-    write_rules_json,
 )
 
 APP_DIR = Path(__file__).resolve().parent
@@ -67,88 +77,50 @@ def load_demo_data() -> None:
 
 
 def bootstrap_model() -> None:
-    """Load association_rules.json + similarity_model.json; train missing from DB."""
+    """Load local JSON artifacts only — no database fetches."""
     global RULES, DESIGNATIONS, TRANSACTIONS, FIELD_MAP, MODEL_META, CF_MODEL
 
     load_demo_data()
+    FIELD_MAP = {
+        "field_name": "lxp_value",
+        "field_label": "LXP field (is_lxp=1)",
+    }
 
-    data = Data()
-    try:
-        rows, FIELD_MAP = fetch_user_training_rows(data)
-        TRANSACTIONS, db_designations = build_transactions(rows)
-        print(
-            f"Designation field: {FIELD_MAP['field_name']} "
-            f"({FIELD_MAP['field_label']}) -> "
-            f"user_custom_fields.{FIELD_MAP['field_column']} / "
-            f"{FIELD_MAP['reference_table']}.{FIELD_MAP['reference_field']}"
-        )
+    if RULES_PATH.exists():
+        print(f"Loading model from {RULES_PATH}")
+        RULES, DESIGNATIONS, MODEL_META = load_rules_json(RULES_PATH)
+    else:
+        print(f"No rules file at {RULES_PATH} — Apriori fallback unavailable")
 
-        if RULES_PATH.exists():
-            print(f"Loading model from {RULES_PATH}")
-            RULES, json_designations, MODEL_META = load_rules_json(RULES_PATH)
-            DESIGNATIONS = db_designations | json_designations
-        else:
-            print("No rules file found — training Apriori model from DB")
-            rules_df = train_rules(TRANSACTIONS, min_support=0.05, min_confidence=0.2)
-            write_rules_json(
-                rules_df,
-                RULES_PATH,
-                transactions=TRANSACTIONS,
-                designations=db_designations,
-            )
-            RULES, json_designations, MODEL_META = load_rules_json(RULES_PATH)
-            DESIGNATIONS = db_designations | json_designations
+    if CF_MODEL_PATH.exists():
+        print(f"Loading CF similarity model from {CF_MODEL_PATH}")
+        CF_MODEL = load_cf_model(CF_MODEL_PATH)
+    else:
+        print(f"No CF model at {CF_MODEL_PATH} — playground CF fallback unavailable")
 
-        # Backfill popularity from live transactions if artifact is older
-        if not MODEL_META.get("popularity_overall") and TRANSACTIONS:
-            overall, by_role = build_popularity_stats(TRANSACTIONS, DESIGNATIONS)
-            MODEL_META["popularity_overall"] = overall
-            MODEL_META["popularity_by_role"] = by_role
-            MODEL_META["transaction_count"] = len(TRANSACTIONS)
-
-        if CF_MODEL_PATH.exists():
-            print(f"Loading CF similarity model from {CF_MODEL_PATH}")
-            CF_MODEL = load_cf_model(CF_MODEL_PATH)
-        else:
-            print("No similarity_model.json — training item-item CF from DB")
-            CF_MODEL = train_cf_model(rows, min_shared=5, top_k=50)
-            write_cf_model(CF_MODEL, CF_MODEL_PATH)
-            print(f"Wrote CF model to {CF_MODEL_PATH}")
-
-        print(
-            f"Model ready: {len(RULES)} rules, "
-            f"{len(DESIGNATIONS)} designations, "
-            f"{len(TRANSACTIONS)} transactions, "
-            f"quality={MODEL_META.get('data_quality')}, "
-            f"cf_users={(CF_MODEL or {}).get('user_count')}, "
-            f"cf_trainings={(CF_MODEL or {}).get('training_count')}"
-        )
-    finally:
-        data.close()
+    print(
+        f"Model ready: {len(RULES)} rules, "
+        f"{len(DESIGNATIONS)} designations, "
+        f"quality={MODEL_META.get('data_quality')}, "
+        f"cf_users={(CF_MODEL or {}).get('user_count')}, "
+        f"cf_trainings={(CF_MODEL or {}).get('training_count')}"
+    )
 
 
-def _name_map_for_recs(recs: list[dict], extra_ids: list[int] | None = None) -> dict[int, str]:
-    ids = {int(r["training_id"]) for r in recs}
+def _names_from_recs_and_ids(
+    recs: list[dict],
+    extra_ids: list[int] | None = None,
+) -> dict[int, str]:
+    """Use names already present on recommendation / assigned rows (no DB)."""
+    name_by_id: dict[int, str] = {}
     for rec in recs:
-        for a in rec.get("antecedents") or []:
-            if str(a).isdigit():
-                ids.add(int(a))
+        tid = int(rec["training_id"])
+        name = rec.get("training_name")
+        if name:
+            name_by_id[tid] = str(name)
     for tid in extra_ids or []:
-        ids.add(int(tid))
-    if not ids:
-        return {}
-    data = Data()
-    try:
-        placeholders = ", ".join(["%s"] * len(ids))
-        rows = data.fetch_data(
-            f"SELECT id, name FROM training WHERE id IN ({placeholders})",
-            tuple(ids),
-        )
-        return {int(tid): name for tid, name in rows}
-    except Exception:
-        return {}
-    finally:
-        data.close()
+        name_by_id.setdefault(int(tid), f"Training {int(tid)}")
+    return name_by_id
 
 
 def build_recommendations(
@@ -158,7 +130,7 @@ def build_recommendations(
     in_progress_training_ids: list[int] | None = None,
 ) -> dict:
     """
-    Build recommendations.
+    Build recommendations from preloaded local models (playground path).
 
     Prefer assigned-pool hybrid when assigned_trainings is provided.
     """
@@ -198,31 +170,13 @@ def build_recommendations(
     all_recs = list(result.get("recommendations") or []) + list(
         result.get("continue") or []
     )
-    name_by_id = _name_map_for_recs(
-        all_recs,
+    name_by_id = _names_from_recs_and_ids(
+        all_recs + list(assigned_trainings or []),
         extra_ids=completed_training_ids,
     )
     for rec in all_recs:
-        if rec["training_id"] in name_by_id:
+        if not rec.get("training_name") and rec["training_id"] in name_by_id:
             rec["training_name"] = name_by_id[rec["training_id"]]
-
-    data = Data()
-    try:
-        result["recommendations"] = attach_training_names(
-            data, result.get("recommendations") or []
-        )
-        result["continue"] = attach_training_names(
-            data, result.get("continue") or []
-        )
-        for rec in (result.get("recommendations") or []) + (
-            result.get("continue") or []
-        ):
-            if rec.get("training_name"):
-                name_by_id[rec["training_id"]] = rec["training_name"]
-    except Exception:
-        pass
-    finally:
-        data.close()
 
     designation = result.get("designation") or role
     result["recommendations"] = attach_reasons(
@@ -238,9 +192,83 @@ def build_recommendations(
     return result
 
 
+def train_from_payload(body: dict) -> dict:
+    """Train CF from corpus and overwrite instances/<instance>.json."""
+    instance = sanitize_instance(body.get("instance"))
+    corpus = body.get("corpus") or {}
+    train_cfg = body.get("train") or {}
+    model, model_path = train_instance_model(
+        instance,
+        corpus,
+        train_cfg=train_cfg,
+    )
+    return {
+        "instance": instance,
+        "status": "trained",
+        "model_path": str(model_path),
+        "model": {
+            "user_count": model.get("user_count"),
+            "training_count": model.get("training_count"),
+            "role_count": model.get("role_count"),
+            "type_profile_count": model.get("type_profile_count"),
+            "score_weights": model.get("score_weights"),
+            "similarity_blend": model.get("similarity_blend"),
+        },
+    }
+
+
+def recommend_from_payload(body: dict) -> dict:
+    """Load instances/<instance>.json and rank the query learner."""
+    instance = sanitize_instance(body.get("instance"))
+    if not instance_model_exists(instance):
+        raise FileNotFoundError(
+            f"No trained model for instance={instance!r}; call POST /train first"
+        )
+
+    model = load_instance_model(instance)
+    query = body.get("query") or {}
+    top_n = int(body["top_n"]) if body.get("top_n") is not None else 10
+    assigned = list(query.get("assigned_trainings") or [])
+    today = parse_today(body.get("today"))
+
+    result = rank_assigned_with_cf(
+        model=model,
+        role=(query.get("lxp_value") or None),
+        assigned_trainings=assigned,
+        top_n=top_n,
+        today=today,
+    )
+
+    name_by_id = training_name_map(assigned=assigned)
+    result["recommendations"] = attach_names_from_map(
+        result.get("recommendations") or [], name_by_id
+    )
+    result["continue"] = attach_names_from_map(
+        result.get("continue") or [], name_by_id
+    )
+    if query.get("user_id") is not None:
+        result["user_id"] = query.get("user_id")
+    result["lxp_value"] = query.get("lxp_value")
+    result["instance"] = instance
+    result["model_path"] = model.get("instance_path")
+    result["model"] = {
+        "user_count": model.get("user_count"),
+        "training_count": model.get("training_count"),
+        "role_count": model.get("role_count"),
+        "type_profile_count": model.get("type_profile_count"),
+        "score_weights": model.get("score_weights"),
+    }
+    return result
+
+
 @app.get("/")
 def playground_index():
     return send_from_directory(STATIC_DIR, "playground.html")
+
+
+@app.get("/how-it-works")
+def how_it_works():
+    return send_from_directory(STATIC_DIR, "how-it-works.html")
 
 
 @app.get("/health")
@@ -259,9 +287,19 @@ def health():
             "cf_model_loaded": CF_MODEL is not None,
             "cf_user_count": (CF_MODEL or {}).get("user_count"),
             "cf_training_count": (CF_MODEL or {}).get("training_count"),
+            "cf_type_profile_count": len((CF_MODEL or {}).get("type_profiles") or {}),
+            "score_weights": (CF_MODEL or {}).get("score_weights"),
+            "similarity_blend": (CF_MODEL or {}).get("similarity_blend"),
             "ranker": "item_item_cf" if CF_MODEL else "apriori_fallback",
+            "data_source": "request_payload",
         }
     )
+
+
+@app.get("/api/payload-schema")
+def payload_schema():
+    """Document JSON formats for POST /train and POST /recommend."""
+    return jsonify(PAYLOAD_SCHEMA)
 
 
 @app.get("/api/playground/users")
@@ -330,71 +368,45 @@ def playground_user_detail(user_id: int):
     )
 
 
+@app.post("/train")
+def train_endpoint():
+    """
+    Train CF from corpus and store weights at instances/<instance>.json.
+
+    See GET /api/payload-schema → train for the full format.
+    """
+    body = request.get_json(silent=True) or {}
+    error = validate_train_body(body)
+    if error:
+        return jsonify({"error": error, "schema": "/api/payload-schema"}), 400
+
+    try:
+        result = train_from_payload(body)
+    except Exception as exc:  # noqa: BLE001 — return caller-facing error
+        return jsonify({"error": f"Failed to train: {exc}"}), 400
+    return jsonify(result)
+
+
 @app.post("/recommend")
 def recommend_endpoint():
     """
-    Body examples:
-      { "items": ["SALES EXECUTIVE", 43, 49] }
-      {
-        "role": "SALES EXECUTIVE",
-        "completed_training_ids": [43, 49],
-        "assigned_trainings": [
-          {"training_id": 43, "status": 2},
-          {"training_id": 50, "status": 0},
-          {"training_id": 61, "status": 1}
-        ]
-      }
+    Load instance weights and rank the query learner's assigned trainings.
+
+    Requires a prior successful POST /train for the same instance.
+    See GET /api/payload-schema → recommend for the full format.
     """
     body = request.get_json(silent=True) or {}
+    error = validate_recommend_body(body)
+    if error:
+        return jsonify({"error": error, "schema": "/api/payload-schema"}), 400
 
-    if len(RULES) == 0 and not TRANSACTIONS:
-        return jsonify({"error": "Model not loaded"}), 503
+    try:
+        result = recommend_from_payload(body)
+    except FileNotFoundError as exc:
+        return jsonify({"error": str(exc), "hint": "POST /train first"}), 404
+    except Exception as exc:  # noqa: BLE001 — return caller-facing error
+        return jsonify({"error": f"Failed to rank: {exc}"}), 400
 
-    assigned = body.get("assigned_trainings")
-    in_progress = body.get("in_progress_training_ids")
-
-    if "completed_training_ids" in body or "role" in body or assigned is not None:
-        role = body.get("role")
-        completed = body.get("completed_training_ids") or []
-        try:
-            completed = [int(x) for x in completed]
-        except (TypeError, ValueError):
-            return jsonify({"error": "completed_training_ids must be integers"}), 400
-        if in_progress is not None:
-            try:
-                in_progress = [int(x) for x in in_progress]
-            except (TypeError, ValueError):
-                return jsonify(
-                    {"error": "in_progress_training_ids must be integers"}
-                ), 400
-        result = build_recommendations(
-            role,
-            completed,
-            assigned_trainings=assigned,
-            in_progress_training_ids=in_progress,
-        )
-        if result.get("error"):
-            return jsonify(result), 400
-        return jsonify(result)
-
-    items = body.get("items")
-    if not isinstance(items, list):
-        return jsonify(
-            {
-                "error": "Body must include 'items' array or "
-                "role + completed_training_ids "
-                "(optionally assigned_trainings)"
-            }
-        ), 400
-
-    from lp_recommendation import parse_input_items
-
-    role, completed = parse_input_items(items, DESIGNATIONS)
-    result = build_recommendations(
-        role,
-        completed,
-        assigned_trainings=assigned,
-    )
     if result.get("error"):
         return jsonify(result), 400
     return jsonify(result)
@@ -417,7 +429,7 @@ def playground_session_user():
             {"error": "Body must include user_id, role and completed_training_ids"}
         ), 400
 
-    if role not in DESIGNATIONS:
+    if DESIGNATIONS and role not in DESIGNATIONS:
         return jsonify({"error": f"Unknown designation: {role}"}), 400
 
     try:
@@ -432,8 +444,6 @@ def playground_session_user():
             seen.add(tid)
             ordered.append(tid)
 
-    # Session users start with completed ids as their assigned pool;
-    # optional extra assigned ids can be passed for open suggestions.
     extra_assigned = body.get("assigned_trainings") or []
     assigned = [
         {
@@ -461,7 +471,7 @@ def playground_session_user():
     if result.get("error"):
         return jsonify(result), 400
 
-    name_by_id = _name_map_for_recs(
+    name_by_id = _names_from_recs_and_ids(
         (result.get("recommendations") or []) + (result.get("continue") or []),
         ordered,
     )
@@ -470,7 +480,10 @@ def playground_session_user():
             row["training_name"] = name_by_id[row["training_id"]]
         else:
             row.setdefault("training_name", f"Training {row['training_id']}")
-        row.setdefault("status_label", "completed" if row.get("status") == 2 else "not_started")
+        row.setdefault(
+            "status_label",
+            "completed" if row.get("status") == 2 else "not_started",
+        )
 
     return jsonify(
         {
@@ -518,7 +531,6 @@ def playground_recommend():
     except (TypeError, ValueError):
         return jsonify({"error": "completed_training_ids must be integers"}), 400
 
-    # Dedupe, preserve order
     seen = set()
     ordered = []
     for tid in completed_ids:
@@ -526,7 +538,6 @@ def playground_recommend():
             seen.add(tid)
             ordered.append(tid)
 
-    # Mark assigned list against simulated completions for UI
     assigned = []
     for row in user.get("assigned_trainings") or []:
         item = dict(row)
@@ -546,12 +557,11 @@ def playground_recommend():
     if result.get("error"):
         return jsonify(result), 400
 
-    name_by_id = _name_map_for_recs(
+    name_by_id = _names_from_recs_and_ids(
         (result.get("recommendations") or []) + (result.get("continue") or []),
         ordered,
     )
 
-    # Include simulated completions that were never assigned
     assigned_ids = {a["training_id"] for a in assigned}
     for tid in ordered:
         if tid not in assigned_ids:
@@ -584,6 +594,7 @@ def playground_recommend():
             "top_overall": (DEMO_DATA.get("top_overall") or [])[:10],
         }
     )
+
 
 bootstrap_model()
 if __name__ == "__main__":
