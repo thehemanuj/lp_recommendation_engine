@@ -6,7 +6,7 @@ Two endpoints
 POST /train
   {
     "instance": "...",
-    "date": "11/03/2026 15:30:45",   # dd/mm/yyyy HH:mm:ss — when training ran
+    "date": "19/02/2004 15:07:00",   # dd/mm/yyyy HH:mm:ss — when training ran
     "train": {...},
     "corpus": { trainings, users }
   }
@@ -193,7 +193,7 @@ TRAIN_SCHEMA: dict[str, Any] = {
             "required": True,
             "format": "dd/mm/yyyy HH:mm:ss",
             "description": "Training timestamp from the caller; stored on the instance model.",
-            "example": "11/03/2026 15:30:45",
+            "example": "19/02/2004 15:07:00",
         },
         "train": _TRAIN_CFG_FIELD,
         "corpus": {
@@ -205,7 +205,7 @@ TRAIN_SCHEMA: dict[str, Any] = {
     },
     "example": {
         "instance": "evolve-demo",
-        "date": "11/03/2026 15:30:45",
+        "date": "19/02/2004 15:07:00",
         "train": {"min_shared": 5, "top_k": 50},
         "corpus": _EXAMPLE_CORPUS,
     },
@@ -406,7 +406,7 @@ def validate_train_body(body: dict[str, Any]) -> str | None:
     try:
         parse_trained_at(body.get("date"))
     except (TypeError, ValueError):
-        return "date must be dd/mm/yyyy HH:mm:ss (e.g. 11/03/2026 15:30:45)"
+        return "date must be dd/mm/yyyy HH:mm:ss (e.g. 19/02/2004 15:07:00)"
 
     if "corpus" not in body:
         return "Missing required field: corpus"
