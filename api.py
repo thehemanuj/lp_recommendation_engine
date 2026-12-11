@@ -23,6 +23,7 @@ from corpus_payload import (
     PAYLOAD_SCHEMA,
     attach_names_from_map,
     parse_today,
+    parse_trained_at,
     training_name_map,
     validate_recommend_body,
     validate_train_body,
@@ -195,15 +196,18 @@ def build_recommendations(
 def train_from_payload(body: dict) -> dict:
     """Train CF from corpus and overwrite instances/<instance>.json."""
     instance = sanitize_instance(body.get("instance"))
+    trained_at = parse_trained_at(body.get("date"))
     corpus = body.get("corpus") or {}
     train_cfg = body.get("train") or {}
     model, model_path = train_instance_model(
         instance,
         corpus,
+        trained_at=trained_at,
         train_cfg=train_cfg,
     )
     return {
         "instance": instance,
+        "date": trained_at,
         "status": "trained",
         "model_path": str(model_path),
         "model": {
@@ -250,6 +254,7 @@ def recommend_from_payload(body: dict) -> dict:
         result["user_id"] = query.get("user_id")
     result["lxp_value"] = query.get("lxp_value")
     result["instance"] = instance
+    result["date"] = model.get("date")
     result["model_path"] = model.get("instance_path")
     result["model"] = {
         "user_count": model.get("user_count"),

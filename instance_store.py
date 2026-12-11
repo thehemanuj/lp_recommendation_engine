@@ -72,11 +72,14 @@ def train_instance_model(
     instance: str,
     corpus: dict[str, Any],
     *,
+    trained_at: str,
     train_cfg: dict[str, Any] | None = None,
     base_dir: Path | None = None,
 ) -> tuple[dict[str, Any], Path]:
     """
     Train CF from corpus and overwrite instances/<instance>.json.
+
+    `trained_at` is stored as `date` (dd/mm/yyyy HH:mm:ss) on the model file.
 
     Returns (model, saved_path).
     """
@@ -89,6 +92,7 @@ def train_instance_model(
         top_k=int(train_cfg.get("top_k", 50)),
         object_type_rows=object_type_rows or None,
     )
+    model["date"] = trained_at
     saved = save_instance_model(safe, model, base_dir=base_dir)
     model["instance"] = safe
     model["instance_path"] = str(saved)

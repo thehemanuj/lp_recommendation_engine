@@ -4,18 +4,27 @@ Shared helpers for API / scenario payloads that replace DB fetches.
 Two endpoints
 -------------
 POST /train
-  { "instance": "...", "train": {...}, "corpus": { trainings, users } }
-  -> trains CF and writes instances/<instance>.json
+  {
+    "instance": "...",
+    "date": "11/03/2026 15:30:45",   # dd/mm/yyyy HH:mm:ss — when training ran
+    "train": {...},
+    "corpus": { trainings, users }
+  }
+  -> trains CF and writes instances/<instance>.json (includes date)
 
 POST /recommend
   { "instance": "...", "today": "...", "top_n": 10, "query": {...} }
   -> loads instances/<instance>.json and ranks assigned trainings
+     (response includes date = last train time)
 """
 
 from __future__ import annotations
 
 from datetime import date, datetime
 from typing import Any
+
+# Train payload / stored model: dd/mm/yyyy HH:mm:ss (PHP: d/m/Y H:i:s)
+TRAINED_AT_FORMAT = "%d/%m/%Y %H:%M:%S"
 
 
 _STATUS_CODES = {
@@ -170,14 +179,22 @@ TRAIN_SCHEMA: dict[str, Any] = {
     "content_type": "application/json",
     "status_codes": _STATUS_CODES,
     "object_types": _OBJECT_TYPES,
-    "required": ["instance", "corpus"],
+    "required": ["instance", "date", "corpus"],
     "notes": [
         "Trains item-item CF from corpus and overwrites instances/<instance>.json.",
+        "date (dd/mm/yyyy HH:mm:ss) is stored with the model and returned by /recommend.",
         "Packetized uploads can be added later; send full corpus for now.",
         "Call POST /recommend after training to rank a learner.",
     ],
     "fields": {
         "instance": _INSTANCE_FIELD,
+        "date": {
+            "type": "string",
+            "required": True,
+            "format": "dd/mm/yyyy HH:mm:ss",
+            "description": "Training timestamp from the caller; stored on the instance model.",
+            "example": "11/03/2026 15:30:45",
+        },
         "train": _TRAIN_CFG_FIELD,
         "corpus": {
             "type": "object",
@@ -188,6 +205,7 @@ TRAIN_SCHEMA: dict[str, Any] = {
     },
     "example": {
         "instance": "evolve-demo",
+        "date": "11/03/2026 15:30:45",
         "train": {"min_shared": 5, "top_k": 50},
         "corpus": _EXAMPLE_CORPUS,
     },
@@ -201,6 +219,7 @@ RECOMMEND_SCHEMA: dict[str, Any] = {
     "required": ["instance", "query"],
     "notes": [
         "Loads CF weights from instances/<instance>.json (created by POST /train).",
+        "Response includes date = last successful /train timestamp (dd/mm/yyyy HH:mm:ss).",
         "Returns 404 if the instance model has not been trained yet.",
     ],
     "fields": {
@@ -243,6 +262,19 @@ def parse_today(value: str | None) -> date:
     if not value:
         return date.today()
     return datetime.strptime(str(value)[:10], "%Y-%m-%d").date()
+
+
+def parse_trained_at(value: Any) -> str:
+    """
+    Validate and normalize train `date` as dd/mm/yyyy HH:mm:ss.
+
+    Returns the canonical string stored on the instance model.
+    """
+    text = str(value or "").strip()
+    if not text:
+        raise ValueError("date is required (format dd/mm/yyyy HH:mm:ss)")
+    parsed = datetime.strptime(text, TRAINED_AT_FORMAT)
+    return parsed.strftime(TRAINED_AT_FORMAT)
 
 
 def corpus_to_rows(corpus: dict[str, Any]) -> tuple[list[tuple], list[tuple]]:
@@ -363,11 +395,18 @@ def _validate_query(query: Any) -> str | None:
 def validate_train_body(body: dict[str, Any]) -> str | None:
     """Validate POST /train body. Returns error string or None."""
     if not isinstance(body, dict) or not body:
-        return "Body must be a JSON object with instance and corpus"
+        return "Body must be a JSON object with instance, date and corpus"
 
     err = _validate_instance(body)
     if err:
         return err
+
+    if "date" not in body or body.get("date") is None or str(body.get("date")).strip() == "":
+        return "Missing required field: date (format dd/mm/yyyy HH:mm:ss)"
+    try:
+        parse_trained_at(body.get("date"))
+    except (TypeError, ValueError):
+        return "date must be dd/mm/yyyy HH:mm:ss (e.g. 11/03/2026 15:30:45)"
 
     if "corpus" not in body:
         return "Missing required field: corpus"
